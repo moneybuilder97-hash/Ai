@@ -937,7 +937,7 @@ class TestPhase8FollowUp(Base):
                 mock.patch.object(server.news, "fetch_top_news", return_value=[dict(x) for x in items]), \
                 mock.patch.object(server, "_bangla_news_brief", return_value=None):
             payload = server.build_startup_brief(include_news=True, complete=True)
-            self.assertNotIn("Senate passes chip controls", payload["speech_text"])  # no canned fallback speech
+            self.assertEqual(payload["speech_text"], "")  # brain unavailable -> silence, never canned
             self.assertEqual(payload["news"][0]["title"], "Senate passes chip controls")  # screen keeps the raw title
 
     def test_prompt_structure_and_length_rules(self):
@@ -1028,7 +1028,7 @@ class TestVisitClockNews(Base):
         import pathlib as _pl
         server_src = _pl.Path(server.__file__).read_text(encoding="utf-8")
         self.assertIn("৩-৪ বাক্যে", server_src)   # spoken summary stays short
-        self.assertIn("screen-এর headline-এ যাবে", server_src)
+        self.assertIn("বাকিগুলো মুখে বলবে না", server_src)
         html = self._read("index.html")
         self.assertIn("hudClock", html)
         self.assertRegex(html, r"/app\.js\?v=\d+_\d+")
@@ -1112,42 +1112,50 @@ class TestStartupFastBangla(Base):
     (token room + retry), and the brief speech can start on app open."""
 
     def test_bangla_brief_retries_with_token_room(self):
-        bodies: list = []
+        calls: list = []
 
-        class _Resp:
-            status = 500
-            def read(self):
-                return b"err"
+        def fake_post(base, path, body, headers, timeout=0):
+            calls.append((path, body))
+            if len(calls) == 1:
+                return 500, "err"
+            payload = {"candidates": [{"content": {"parts": [
+                {"text": json.dumps({"speech_text": "আজকের খবর বলছি Sir।",
+                                     "titles_bn": ["বাংলা শিরোনাম"]}, ensure_ascii=False)}]}}]}
+            return 200, json.dumps(payload)
 
-        class _OkResp:
-            status = 200
-            def read(self):
-                payload = {"candidates": [{"content": {"parts": [
-                    {"text": json.dumps({"speech_text": "আজকের খবর বলছি Sir।",
-                                         "titles_bn": ["বাংলা শিরোনাম"]}, ensure_ascii=False)}]}}]}
-                return json.dumps(payload).encode("utf-8")
-
-        class _Conn:
-            def __init__(self, host, port, timeout=0):
-                pass
-            def request(self, method, path, body=None, headers=None):
-                bodies.append(json.loads(body))
-            def getresponse(self):
-                return _Resp() if len(bodies) == 1 else _OkResp()
-            def close(self):
-                pass
-
-        with mock.patch.object(server.config, "api_key", return_value="KEY"), \
-                mock.patch.object(server.http.client, "HTTPSConnection", _Conn), \
-                mock.patch.object(server.http.client, "HTTPConnection", _Conn):  # tests use an http fake base URL
+        with mock.patch.object(server, "_post_json_keepalive", fake_post), \
+                mock.patch.object(server.config, "api_key", return_value="KEY"), \
+                mock.patch.object(server.config, "model_name", return_value="model-a"):
             out = server._bangla_news_brief(
-                [{"title": "English title", "source": "BBC", "summary": "s"}])
-        self.assertEqual(len(bodies), 2)  # retried after the 500
-        gen = bodies[0]["generationConfig"]
+                [{"title": "English title", "source": "BBC", "summary": "s"}], "এখন সকাল সময়।")
+        self.assertEqual(len(calls), 2)  # fell back to the next brain model after the 500
+        self.assertIn("model-a", calls[0][0])
+        self.assertNotIn("model-a", calls[1][0])
+        gen = calls[0][1]["generationConfig"]
         self.assertGreaterEqual(gen["maxOutputTokens"], 2000)  # no truncated JSON
-        self.assertNotIn("responseMimeType", gen)
+        self.assertIn("সকাল", calls[0][1]["contents"][0]["parts"][0]["text"])  # context reaches the brain
         self.assertEqual(out["titles_bn"], ["বাংলা শিরোনাম"])
         self.assertIn("খবর", out["speech_text"])
+
+    def test_brief_context_has_last_visit_and_topics(self):
+        mem = task_memory.TaskMemory(os.path.join(tempfile.mkdtemp(), "mem.json"))
+        mem._data["last_seen"] = int(time.time()) - 3 * 86400
+        mem.record_task("YouTube-এ গোপাল ভাঁড় দেখো", "AGENT", "failed", "", "window not found")
+        mem.record_task("Chrome-এ সোনার দাম দেখো", "ASSISTANT", "done", "সোনার দাম দেখানো হয়েছে")
+        mem._save()
+        bn = mock.Mock(return_value={"speech_text": "ব্রেইনের ব্রিফিং।", "titles_bn": []})
+        with mock.patch.object(server, "MEMORY", mem), \
+                mock.patch.object(server, "_VISIT_PREV_TS", None), \
+                mock.patch.object(server.news, "fetch_top_news", return_value=[]), \
+                mock.patch.object(server, "_bangla_news_brief", bn), \
+                mock.patch.dict(os.environ, {"OMNI_STARTUP_BRIEF": "1", "OMNI_STARTUP_NEWS": "1"}):
+            payload = server.build_startup_brief(include_news=True, complete=True)
+        self.assertEqual(payload["speech_text"], "ব্রেইনের ব্রিফিং।")
+        ctx = bn.call_args[0][1]
+        self.assertIn("৩ দিন আগে", ctx)       # when he last came
+        self.assertIn("গোপাল ভাঁড়", ctx)       # unfinished topic
+        self.assertIn("সোনার দাম", ctx)         # what he said last time
+        self.assertEqual(bn.call_args[0][0], [])  # brain opening even with no news items
 
     def test_build_brief_publishes_headlines_early(self):
         fast: list = []
@@ -1193,6 +1201,8 @@ class TestStartupFastBangla(Base):
         self.assertIn("unlockAudioEngine();", js)  # queueStartupSpeech tries sound immediately
         self.assertIn("pendingStartupSpeechText) unlockAudioEngine()", js)  # flushed when idle again
         self.assertIn("audioUnlockBanner.hidden = false", js)  # tap hint while waiting
+        self.assertIn("speakBriefOnce", js)  # START AI: brief first, then listen
+        self.assertIn("speakStartupText(brief.speech_text, beginListening)", js)
 
 
 class TestStepAnnounce(Base):

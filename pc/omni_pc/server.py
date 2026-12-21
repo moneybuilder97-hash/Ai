@@ -27,7 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
 from . import config, news, telemetry
-from .agent import Orchestrator
+from .agent import Orchestrator, _post_json_keepalive, extract_text
 from .control import PCController, is_dangerous
 from .remote import RemoteManager, render_qr_svg
 from .state import MODES, STATE
@@ -741,61 +741,66 @@ def _startup_reminder(task: dict) -> str:
 
 
 def _bangla_news_brief(items: list[dict], context: str = "") -> dict | None:
-    """Sir's feedback: headlines must be SPOKEN IN BANGLA. Let Gemini (Sir's
-    own key) rewrite the fetched items as a natural Bangla news script plus
-    Bangla titles for the screen. Returns {"speech_text", "titles_bn"} or
-    None on any failure — the caller then composes the headlines as fetched."""
+    """ONE brain call for the whole spoken startup brief (Sir: everything
+    brain-made, nothing hard-coded): greeting + last-visit / what-he-was-
+    doing context + short Bangla news summary, plus Bangla titles for the
+    screen. Uses the SAME keepalive transport and model fallbacks as the
+    brain itself — the previous single-model raw HTTP call could silently
+    fail on Sir's PC, leaving English titles and no spoken news.
+    Returns {"speech_text", "titles_bn"} or None on any failure."""
     if os.environ.get("OMNI_NEWS_BANGLA") == "0":
         return None
     key = config.api_key()
-    if not key or not items:
+    if not key:
         return None
     listing_lines = []
-    for i, it in enumerate(items, 1):
+    for i, it in enumerate(items or [], 1):
         listing_lines.append(f"{i}. [{it.get('source', '')}] {it.get('title', '')} — {it.get('summary', '')}"[:300])
-    _ctx = (f"শুরুর প্রসঙ্গ: {context} speech_text-এর একদম শুরুতে সময় অনুযায়ী স্বাভাবিক বাংলা সালাম দেবে, তারপর প্রাসঙ্গিক হলে প্রসঙ্গের তথ্য এক বাক্যে বলবে, এরপর সংক্ষিপ্ত খবর। মোট ৪-৬ বাক্য। " if context else " + _ctx + ")
-    prompt = ("তুমি Omni-র বাংলা সংবাদ পাঠক। নিচের আজকের শিরোনামগুলো পড়ে শুধু JSON দাও, কোনো ব্যাখ্যা নয়: "
-              "{\"speech_text\": \"...\", \"titles_bn\": [\"...\"]}। "
-              "speech_text হবে পরিষ্কার বাংলায় মুখে বলার মতো সংক্ষিপ্ত সারাংশ — সবচেয়ে গুরুত্বপূর্ণ ২-৩টা খবর মোট ৩-৪ বাক্যে source-এর নামসহ বলবে (প্রায় ২৫-৩৫ সেকেন্ডে বলা যায় এমন), বাকি খবরগুলো মুখে বলবে না (সেগুলো screen-এর headline-এ যাবে); সরাসরি খবর দিয়েই শুরু করবে, সালাম বা ভূমিকা নয়। "
-              "titles_bn হবে প্রতিটা শিরোনামের স্বাভাবিক বাংলা অনুবাদ, একই ক্রমে।\n" + "\n".join(listing_lines))
+    _news_part = ""
+    if listing_lines:
+        _news_part = ("আজকের খবর (সবচেয়ে গুরুত্বপূর্ণ ২-৩টা মোট ৩-৪ বাক্যে source-এর নামসহ বলবে, বাকিগুলো মুখে বলবে না):\n"
+                      + "\n".join(listing_lines) + " ")
+    prompt = (
+        "তুমি Omni, Sir-এর personal assistant। নিচের প্রসঙ্গ ব্যবহার করে শুধু JSON দাও, কোনো ব্যাখ্যা নয়: "
+        "{\"speech_text\": \"...\", \"titles_bn\": [\"...\"]}। "
+        f"প্রসঙ্গ: {context} "
+        "speech_text হবে পরিষ্কার বাংলায় মুখে বলার মতো স্বাভাবিক কথা: শুরুতে সময় অনুযায়ী সালাম, তারপর প্রসঙ্গে থাকা শেষ আগমন ও আগের কাজের কথা নিজের ভাষায় এক-দুই বাক্যে, "
+        + _news_part
+        + "শেষে স্বাভাবিকভাবে বলবে এখন Sir-এর কথা শোনার জন্য প্রস্তুত। মোট ৪-৭ বাক্য, প্রায় ৩০-৪৫ সেকেন্ডে বলা যায় এমন। "
+        "titles_bn হবে প্রতিটা শিরোনামের স্বাভাবিক বাংলা অনুবাদ একই ক্রমে (খবর না থাকলে খালি তালিকা)।"
+    )
     base = config.get("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com").rstrip("/")
-    # Bangla is token-heavy: the old 900-token budget truncated the JSON, so
-    # the rewrite silently failed and English titles stayed on screen. Give
-    # it room, drop the JSON-mime restriction some models reject, retry once.
+    candidates: list[str] = []
+    for _m in (config.model_name(), "gemini-3.5-flash-lite", "gemini-3.8-flash"):
+        if _m and _m not in candidates:
+            candidates.append(_m)
     payload = {"contents": [{"role": "user", "parts": [{"text": prompt}]}],
-               "generationConfig": {"temperature": 0.3, "maxOutputTokens": 2500}}
-    for _attempt in range(2):
-        conn = None
+               "generationConfig": {"temperature": 0.4, "maxOutputTokens": 2500}}
+    for _model in candidates:
         try:
-            parts = urllib.parse.urlsplit(base)
-            conn_cls = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
-            conn = conn_cls(parts.hostname, parts.port or (443 if parts.scheme == "https" else 80), timeout=20)
-            path = (parts.path or "").rstrip("/") + "/v1beta/models/" + config.model_name() + ":generateContent"
-            conn.request("POST", path, body=json.dumps(payload).encode("utf-8"),
-                         headers={"Content-Type": "application/json", "x-goog-api-key": key})
-            resp = conn.getresponse()
-            raw = resp.read().decode("utf-8", "ignore")
-            if resp.status != 200:
-                continue
-            data = json.loads(raw)
-            text_out = "".join(part.get("text", "") for part in data["candidates"][0]["content"]["parts"] if not part.get("thought")).strip()
-            text_out = text_out.replace("```json", " ").replace("```", " ").strip()
-            start, end = text_out.find("{"), text_out.rfind("}")
-            if start == -1 or end <= start:
-                continue
-            obj = json.loads(text_out[start:end + 1])
-            speech = str(obj.get("speech_text") or "").strip()
-            titles = [str(x).strip() for x in (obj.get("titles_bn") or []) if str(x).strip()]
-            if speech:
-                return {"speech_text": speech, "titles_bn": titles}
+            _status, _raw = _post_json_keepalive(
+                base, f"/v1beta/models/{_model}:generateContent", payload,
+                {"x-goog-api-key": key}, timeout=25)
         except Exception:
-            pass
-        finally:
-            try:
-                if conn is not None:
-                    conn.close()
-            except Exception:
-                pass
+            continue
+        if _status != 200:
+            continue
+        try:
+            _text_out = extract_text(json.loads(_raw))
+        except Exception:
+            continue
+        _text_out = _text_out.replace("```json", " ").replace("```", " ").strip()
+        _s, _e = _text_out.find("{"), _text_out.rfind("}")
+        if _s == -1 or _e <= _s:
+            continue
+        try:
+            _obj = json.loads(_text_out[_s:_e + 1])
+        except Exception:
+            continue
+        _speech = str(_obj.get("speech_text") or "").strip()
+        _titles = [str(_x).strip() for _x in (_obj.get("titles_bn") or []) if str(_x).strip()]
+        if _speech:
+            return {"speech_text": _speech, "titles_bn": _titles}
     return None
 
 def build_startup_brief(include_news: bool = True, complete: bool = True, on_items=None) -> dict:
@@ -848,24 +853,41 @@ def build_startup_brief(include_news: bool = True, complete: bool = True, on_ite
     # the brief (greeting + visit/unfinished context + short news summary)
     # in ONE line it phrases itself; if that call is unavailable, only the
     # factual data readouts are spoken — never a written canned sentence.
+    # Rich brain context: when Sir last came, what he said/did last time —
+    # the brain phrases it all itself (Sir: no hard-coded spoken sentences).
     _ctx_bits = [f"এখন {_daypart} সময়"]
     if visit_line:
         _ctx_bits.append(f"শেষ আগমন: {visit_line}")
-    if reminder:
-        _ctx_bits.append(f"আগের অসমাপ্ত কাজ: {reminder}")
+    _task_goal = ""
+    if task:
+        _task_goal = re.sub(r"\s+", " ", str(task.get("goal", "") or "")).strip()[:160]
+        _detail = re.sub(r"\s+", " ", str(task.get("error", "") or task.get("result", "") or "")).strip()[:160]
+        _status = str(task.get("status", "") or "")
+        if _task_goal:
+            _ctx_bits.append(f"আগের অসমাপ্ত কাজ: {_task_goal} (অবস্থা: {_status}" + (f", বিবরণ: {_detail}" if _detail else "") + ")")
+    try:
+        _recent = MEMORY.recent_tasks(2) or []
+    except Exception:
+        _recent = []
+    if isinstance(_recent, list):
+        for _t in _recent:
+            if not isinstance(_t, dict):
+                continue
+            _g = re.sub(r"\s+", " ", str(_t.get("goal", "") or "")).strip()[:120]
+            _r = re.sub(r"\s+", " ", str(_t.get("result", "") or "")).strip()[:160]
+            if _g and _g != _task_goal:
+                _ctx_bits.append(f"সম্প্রতি Sir বলেছিলেন: {_g}" + (f" — ফল ছিল: {_r}" if _r else ""))
     _opening_context = "। ".join(_ctx_bits) + "।"
     _bn_speech = ""
-    if settings.get("news") and items:
+    if complete:
         _bn = _bangla_news_brief(items, _opening_context)
         if _bn:
             for _idx, _title_bn in enumerate(_bn.get("titles_bn") or []):
                 if _title_bn and _idx < len(items):
                     items[_idx]["title_bn"] = _title_bn[:220]
             _bn_speech = str(_bn.get("speech_text") or "").strip()
-    if _bn_speech:
-        speech = _bn_speech
-    else:
-        speech = " ".join(_p for _p in (visit_line, reminder) if _p)
+    # Brain-made opening, or silence — never a written canned sentence.
+    speech = _bn_speech
     brief_id = hashlib.sha1((speech + "|" + generated_at).encode("utf-8", "ignore")).hexdigest()[:12]
     return {"id": brief_id, "enabled": True, "complete": bool(complete), "reminder": reminder,
             "visit_line": visit_line,
@@ -888,13 +910,13 @@ def get_startup_brief() -> dict:
             ensure_startup_brief_async()
         return _startup_copy(cached)
     settings = config.startup_settings()
-    payload = build_startup_brief(include_news=False, complete=not settings.get("news"))
+    payload = build_startup_brief(include_news=False, complete=False)
     with _STARTUP_LOCK:
         if _STARTUP_CACHE is None:
             _STARTUP_CACHE = payload
         else:
             payload = _STARTUP_CACHE
-    if settings.get("brief") and settings.get("news") and not payload.get("complete"):
+    if settings.get("brief") and not payload.get("complete"):
         ensure_startup_brief_async()
     return _startup_copy(payload)
 

@@ -1972,6 +1972,13 @@
     // START path (the only one allowed to await the audio unlock).
     try { await unlockAudioEngine(); } catch (_) {}
     continuousMicMode = true; suppressNextCommit = false;
+    // Sir's flow: START AI first lets Omni speak the startup brief (news +
+    // last visit + last topic, brain-phrased); listening begins right after.
+    if (speakBriefOnce()) {
+      updateMicUi(); startBargeInMonitor();
+      showToast("START AI — Omni বলছে, শুনুন Sir…");
+      return;
+    }
     try { stopSpeaking(); } catch (_) {}
     try { JarvisSfx.playMicWake(); } catch (_) {}
     updateMicUi(); startBargeInMonitor();
@@ -2597,6 +2604,32 @@
     if (startupNewsToggle && settings.news !== undefined) startupNewsToggle.value = settings.news ? "on" : "off";
   }
 
+  // Sir's START AI flow: press START AI → Omni speaks the brief (news +
+  // last visit + what he was doing, all brain-phrased) → then it listens.
+  function speakBriefOnce() {
+    const brief = currentStartupBrief;
+    if (!brief || brief.complete === false || !brief.speech_text) return false;
+    const key = brief.id || brief.speech_text;
+    if (!key || key === startupSpokenKey || isVoiceMuted) return false;
+    if (isBusy || isSpeakingAudio) return false;
+    startupSpokenKey = key;
+    pendingStartupSpeechText = "";
+    let listeningStarted = false;
+    const beginListening = () => {
+      if (listeningStarted) return;
+      listeningStarted = true;
+      if (continuousMicMode && !isBusy) {
+        pill.className = "pill LISTENING"; pillText.textContent = "Listening...";
+        startListeningOnce();
+      }
+    };
+    const started = speakStartupText(brief.speech_text, beginListening);
+    // If speaking couldn't start at all (locked audio etc.), don't leave
+    // Sir waiting forever — begin listening anyway (brief stays queued).
+    Promise.resolve(started).then((ok) => { if (ok === false) beginListening(); }).catch(() => beginListening());
+    return true;
+  }
+
   function queueStartupSpeech(text) {
     const clean = cleanTextForSpeech(text);
     if (!clean || isVoiceMuted) return;
@@ -2617,7 +2650,7 @@
     }
   }
 
-  async function speakStartupText(rawText) {
+  async function speakStartupText(rawText, onDone = null) {
     const text = cleanTextForSpeech(rawText);
     if (!text || isVoiceMuted || !token) return false;
     if (isBusy || isSpeakingAudio) { pendingStartupSpeechText = text; return false; }
@@ -2629,6 +2662,7 @@
       isSpeakingAudio = false; window.__omniSpeaking = false;
       if (!isListening && !isBusy) { pill.className = "pill WAKE"; pillText.textContent = "Standby"; }
       scheduleMicRestart(200);
+      if (onDone) { const _cb = onDone; onDone = null; try { _cb(); } catch (_) {} }
     };
     try {
       const res = await fetch("/api/tts", {
