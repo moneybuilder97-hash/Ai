@@ -159,7 +159,9 @@ class TestServer(Base):
 
 
 CF_UUID = "123e4567-e89b-42d3-a456-426614174000"
+CF_ACCOUNT = "abcdef0123456789abcdef0123456789"
 CF_EXISTING = {"v": False}
+CF_FLAGS = {"list_status": 200, "account_status": 200, "create_status": 200}
 CF_SEEN: list = []
 
 
@@ -174,6 +176,14 @@ class FakeCloudflare(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(out)
 
+    def _api_error(self, status):
+        out = json.dumps({"success": False, "errors": [{"code": 10000, "message": "Authentication error"}]}).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
     def _handle(self):
         parsed = urllib.parse.urlparse(self.path)
         path, qs = parsed.path, urllib.parse.parse_qs(parsed.query)
@@ -182,6 +192,15 @@ class FakeCloudflare(BaseHTTPRequestHandler):
             raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
             body = json.loads(raw or b"{}")
             CF_SEEN.append((self.command, path, body))
+        import re as _re
+        if self.command == "GET" and _re.fullmatch(r"/accounts/[^/]+", path):
+            if CF_FLAGS["account_status"] != 200:
+                return self._api_error(CF_FLAGS["account_status"])
+            return self._reply({"id": CF_ACCOUNT, "name": "Test Account"})
+        if path.endswith("/cfd_tunnel") and self.command == "GET" and CF_FLAGS["list_status"] != 200:
+            return self._api_error(CF_FLAGS["list_status"])
+        if path.endswith("/cfd_tunnel") and self.command == "POST" and CF_FLAGS["create_status"] != 200:
+            return self._api_error(CF_FLAGS["create_status"])
         if path.endswith("/cfd_tunnel") and self.command == "GET":
             self._reply([{"id": CF_UUID, "name": "omni-ai"}] if CF_EXISTING["v"] else [])
         elif path.endswith("/cfd_tunnel") and self.command == "POST":
@@ -227,6 +246,8 @@ class TestFixedTunnel(Base):
                 os.environ[k] = v
         server.REMOTE.__dict__.pop("_find_cloudflared", None)
         CF_EXISTING["v"] = False
+        CF_FLAGS.update({"list_status": 200, "account_status": 200, "create_status": 200})
+        CF_SEEN.clear()
         shutil.rmtree(tmp, ignore_errors=True)
 
     def test_fixed_tunnel_created_via_api_same_url(self):
@@ -239,7 +260,7 @@ class TestFixedTunnel(Base):
             CF_SEEN.clear()
             # Through the real HTTP endpoint Sir uses in Settings.
             code, r = self.call("/api/remote/tunnel-setup", {
-                "api_token": "CFAKETOKEN", "account_id": "acc123", "hostname": "omni.example.com"})
+                "api_token": "CFAKETOKEN", "account_id": CF_ACCOUNT, "hostname": "omni.example.com"})
             self.assertEqual(code, 200, r)
             self.assertTrue(r.get("ok"), r)
             self.assertEqual(r.get("fixed_url"), "https://omni.example.com")
@@ -264,7 +285,7 @@ class TestFixedTunnel(Base):
             # Tunnel already exists remotely but creds lost -> clear Bangla guidance, no crash.
             CF_EXISTING["v"] = True
             os.remove(os.path.join(tmp, f"{CF_UUID}.json"))
-            ok, msg = server.REMOTE.setup_fixed_tunnel(api_token="CFAKETOKEN", account_id="acc123")
+            ok, msg = server.REMOTE.setup_fixed_tunnel(api_token="CFAKETOKEN", account_id=CF_ACCOUNT)
             self.assertFalse(ok)
             self.assertIn("credentials", msg)
         finally:
@@ -288,6 +309,55 @@ class TestFixedTunnel(Base):
             info = server.REMOTE.info()
             self.assertNotIn(token, json.dumps(info))
         finally:
+            self._restore(tmp, orig, saved_env)
+
+    def test_setup_403_diagnoses_token_or_account(self):
+        tmp, orig, saved_env = self._patched()
+        cf = ThreadingHTTPServer(("127.0.0.1", 0), FakeCloudflare)
+        threading.Thread(target=cf.serve_forever, daemon=True).start()
+        try:
+            os.environ["CF_API_BASE_URL"] = f"http://127.0.0.1:{cf.server_address[1]}"
+            CF_FLAGS.update({"list_status": 403, "account_status": 403, "create_status": 403})
+            # Messy paste (spaces in token, full dashboard URL as Account ID) is cleaned,
+            # then the 403 is diagnosed instead of surfacing a bare API error.
+            ok, msg = server.REMOTE.setup_fixed_tunnel(
+                api_token="  TOK EN ", account_id=f"https://dash.cloudflare.com/{CF_ACCOUNT.upper()}/zones")
+            self.assertFalse(ok)
+            self.assertIn("Zone ID", msg)
+            self.assertIn("Account ID", msg)
+            self.assertFalse(server.REMOTE.fixed_configured())  # failed setup must not half-save a tunnel
+        finally:
+            cf.shutdown()
+            self._restore(tmp, orig, saved_env)
+
+    def test_setup_403_permission_missing_when_account_ok(self):
+        tmp, orig, saved_env = self._patched()
+        cf = ThreadingHTTPServer(("127.0.0.1", 0), FakeCloudflare)
+        threading.Thread(target=cf.serve_forever, daemon=True).start()
+        try:
+            os.environ["CF_API_BASE_URL"] = f"http://127.0.0.1:{cf.server_address[1]}"
+            CF_FLAGS.update({"list_status": 403, "account_status": 200, "create_status": 403})
+            ok, msg = server.REMOTE.setup_fixed_tunnel(api_token="GOODTOKEN", account_id=CF_ACCOUNT)
+            self.assertFalse(ok)
+            self.assertIn("Tunnel permission", msg)
+            self.assertIn("Specific account", msg)
+        finally:
+            cf.shutdown()
+            self._restore(tmp, orig, saved_env)
+
+    def test_setup_create_fallback_when_list_denied(self):
+        tmp, orig, saved_env = self._patched()
+        cf = ThreadingHTTPServer(("127.0.0.1", 0), FakeCloudflare)
+        threading.Thread(target=cf.serve_forever, daemon=True).start()
+        try:
+            os.environ["CF_API_BASE_URL"] = f"http://127.0.0.1:{cf.server_address[1]}"
+            CF_FLAGS.update({"list_status": 403, "account_status": 200, "create_status": 200})
+            ok, msg = server.REMOTE.setup_fixed_tunnel(api_token="GOODTOKEN", account_id=CF_ACCOUNT)
+            self.assertTrue(ok, msg)
+            self.assertEqual(server.REMOTE.fixed_url(), f"https://{CF_UUID}.cfargotunnel.com")
+            self.assertTrue(os.path.isfile(os.path.join(tmp, f"{CF_UUID}.json")))
+        finally:
+            cf.shutdown()
             self._restore(tmp, orig, saved_env)
 
     def test_quick_fallback_only_when_fixed_not_setup(self):

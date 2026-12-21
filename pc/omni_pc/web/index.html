@@ -357,12 +357,19 @@
               <div class="label dim" style="margin-top: 12px;">🔒 FIXED URL — OMNI-AI TUNNEL (সবসময় একই লিংক, কখনো বদলাবে না)</div>
               <div class="remote-meta" id="fixedUrlText" style="margin: 4px 0 8px;">Fixed URL setup হয়নি — নিচে একবার setup করলেই প্রতি run-এ এই একই URL থাকবে।</div>
               <input id="cfHostnameInput" type="text" placeholder="Custom host (optional) — e.g. omni.example.com" autocomplete="off" style="margin-bottom: 6px;">
-              <input id="cfAccountInput" type="text" placeholder="Cloudflare Account ID (auto-create এর জন্য)" autocomplete="off" style="margin-bottom: 6px;">
+              <input id="cfAccountInput" type="text" placeholder="Cloudflare Account ID ⚠️ Zone ID নয়! (dashboard URL / sidebar থেকে)" autocomplete="off" style="margin-bottom: 6px;">
               <input id="cfApiTokenInput" type="password" placeholder="Cloudflare API Token (auto-create)" autocomplete="off" style="margin-bottom: 6px;">
               <input id="cfTunnelTokenInput" type="password" placeholder="অথবা Tunnel Token — Zero Trust dashboard থেকে" autocomplete="off" style="margin-bottom: 6px;">
               <button class="btn big" id="cfSetupBtn" type="button">🔒 CREATE / SAVE FIXED URL</button>
               <div class="err" id="cfSetupMsg" style="margin-top: 6px;"></div>
-              <div class="remote-meta">API Token: dash.cloudflare.com/profile/api-tokens (Zone/DNS + Tunnel edit). Token শুধু এই PC-তেই সেভ থাকে, কোথাও পাঠানো হয় না।</div>
+              <div class="remote-meta">
+                <b>API Token বানাবেন কীভাবে (একবার):</b> dash.cloudflare.com/profile/api-tokens → Create Token → Custom token →
+                Permissions: <b>Account → Cloudflare Tunnel → Edit</b> (Read-ও রাখুন); domain দিলে সাথে <b>Zone → DNS → Edit</b>।
+                Token Resources → <b>Include → Specific account → আপনার account</b> সিলেক্ট করুন → Continue → Create → token copy করুন।<br>
+                <b>Account ID:</b> dash.cloudflare.com-এর বাঁদিকে sidebar-এ, অথবা URL-এর <b>dash.cloudflare.com/&lt;Account ID&gt;/</b> অংশে থাকে (পুরো URL paste করলেও OMNI বুঝে নেবে)। <b>Zone ID দিলে 403 Authentication error আসে।</b><br>
+                <b>সহজ বিকল্প:</b> Zero Trust → Networks → Tunnels → Create tunnel (নাম: <b>omni-ai</b>) → connector token কপি করে শেষ ফিল্ডে paste করুন — API token লাগবে না।<br>
+                Token শুধু এই PC-তেই সেভ থাকে, কোথাও পাঠানো হয় না।
+              </div>
             </div>
             <div class="remote-meta" id="remoteSessionsText">Connected phones: 0</div>
           </div>

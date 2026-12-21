@@ -371,6 +371,23 @@ class RemoteManager:
     def _cf_api_base(self) -> str:
         return (self._env("CF_API_BASE_URL") or "https://api.cloudflare.com/client/v4").rstrip("/")
 
+    @staticmethod
+    def _clean_secret(text: str) -> str:
+        """Pasted tokens often carry spaces/quotes/newlines — strip ALL of it."""
+        return re.sub(r"\s+", "", (text or "").strip().strip('"\'`'))
+
+    @staticmethod
+    def _extract_account_id(text: str) -> str:
+        """Accept a raw 32-hex Account ID OR a pasted dashboard URL containing it
+        (dash.cloudflare.com/<account_id>/...). Zone IDs pasted by mistake are the
+        #1 cause of Cloudflare 403 'Authentication error' — the UI warns about it,
+        and a Zone ID (also 32-hex) still fails auth, which we then diagnose."""
+        raw = RemoteManager._clean_secret(text)
+        if re.fullmatch(r"[0-9a-fA-F]{32}", raw):
+            return raw.lower()
+        m = re.search(r"([0-9a-fA-F]{32})", raw)
+        return m.group(1).lower() if m else raw
+
     def _cf_api(self, method: str, path: str, api_token: str, body: dict | None = None) -> dict:
         url = self._cf_api_base() + path
         data = json.dumps(body).encode() if body is not None else None
@@ -383,14 +400,50 @@ class RemoteManager:
             with urllib.request.urlopen(req, timeout=30) as resp:
                 return json.loads(resp.read().decode("utf-8", "ignore") or "{}")
         except urllib.error.HTTPError as e:
-            detail = ""
+            messages: list[str] = []
+            code = 0
             try:
-                detail = json.loads(e.read().decode("utf-8", "ignore")).get("errors", [{}])[0].get("message", "")
+                errs = json.loads(e.read().decode("utf-8", "ignore")).get("errors", []) or []
+                code = int(errs[0].get("code") or 0) if errs else 0
+                messages = [str(x.get("message") or "") for x in errs if x.get("message")]
             except Exception:
                 pass
-            raise RuntimeError(f"Cloudflare API {e.code}: {detail or e.reason}")
+            detail = "; ".join(messages) or e.reason
+            err = RuntimeError(f"Cloudflare API {e.code}: {detail}")
+            err.status = e.code        # type: ignore[attr-defined]
+            err.cf_code = code         # type: ignore[attr-defined]
+            err.cf_messages = messages  # type: ignore[attr-defined]
+            raise err
         except Exception as e:
             raise RuntimeError(f"Cloudflare-এর সাথে যোগাযোগ হয়নি: {e}")
+
+    def _diagnose_auth_failure(self, api_token: str, account_id: str, first: Exception) -> str:
+        """Turn a raw Cloudflare 403 into an actionable Bangla checklist.
+        Probes GET /accounts/{id}: reachable = token valid but Tunnel permission
+        missing; unreachable = token itself wrong/expired or Account ID mismatch
+        (Zone ID pasted instead of Account ID gives exactly this 403)."""
+        try:
+            self._cf_api("GET", f"/accounts/{account_id}", api_token)
+        except RuntimeError as probe:
+            if isinstance(probe, RuntimeError) and getattr(probe, "status", None) in (401, 403):
+                return (
+                    "Cloudflare 403 Authentication error — token বা Account ID মিলছে না। সাধারণ কারণ: "
+                    "(১) Account ID-র জায়গায় Zone ID দেওয়া হয়েছে — Zone ID নয়, Account ID দিন "
+                    "(dash.cloudflare.com-এর বাঁদিকে/sidebar-এ অথবা URL-এর dash.cloudflare.com/<Account ID>/ অংশে থাকে)। "
+                    "(২) API Token ভুল copy হয়েছে / expire বা revoke হয়েছে — profile/api-tokens থেকে নতুন করে copy করুন। "
+                    "(৩) Token অন্য Cloudflare account-এর জন্য বানানো — এই account-এর token দিন। "
+                    "(৪) Token বানানোর সময় Resources-এ Specific account-এর বদলে শুধু Zone সিলেক্ট করা হয়েছে — "
+                    "Include → Specific account → আপনার account সিলেক্ট করে token আবার বানান।"
+                )
+            return f"Cloudflare-এর সাথে যোগাযোগ হয়নি: {probe}"
+        except Exception:
+            pass
+        return (
+            "Token ঠিক আছে, কিন্তু Tunnel permission নেই (403)। নতুন API Token বানান এভাবে: "
+            "Permissions → Account → Cloudflare Tunnel → Edit (Read-ও রাখুন); "
+            "Token Resources → Include → Specific account → আপনার account সিলেক্ট করুন। "
+            "তারপর নতুন token paste করে আবার CREATE চাপুন।"
+        )
 
     def setup_fixed_tunnel(self, *, api_token: str = "", account_id: str = "",
                              hostname: str = "", tunnel_token: str = "") -> tuple[bool, str]:
@@ -401,16 +454,18 @@ class RemoteManager:
         B) api_token + account_id: OMNI creates/reuses tunnel "omni-ai" via API,
            saves its credentials locally, and (if hostname given) points DNS at it.
         Returns (ok, bangla_message). Secrets stay only in pc/.cloudflared/."""
-        hostname = (hostname or "").strip().lower().removeprefix("https://").strip("/")
+        hostname = (hostname or "").strip().lower().removeprefix("https://").removeprefix("http://")
+        hostname = hostname.split("/")[0].strip().strip('"\'`')
         if hostname and not re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", hostname):
             return False, "Hostname ঠিক নেই — যেমন: omni.example.com"
 
         # --- Way A: Zero Trust tunnel token ---
-        if tunnel_token.strip():
-            tid = self.tunnel_id_from_token(tunnel_token.strip())
+        tunnel_token = self._clean_secret(tunnel_token)
+        if tunnel_token:
+            tid = self.tunnel_id_from_token(tunnel_token)
             if not tid:
                 return False, "Tunnel token বুঝতে পারিনি — Zero Trust dashboard থেকে সঠিক tunnel token paste করুন।"
-            self._save_secrets(tunnel_token=tunnel_token.strip())
+            self._save_secrets(tunnel_token=tunnel_token)
             identity = {"tunnel_id": tid, "tunnel_name": FIXED_TUNNEL_NAME, "mode": "token"}
             if hostname:
                 identity["hostname"] = hostname
@@ -419,15 +474,37 @@ class RemoteManager:
             return True, f"Fixed URL তৈরি হয়ে গেছে: {url} — এখন থেকে প্রতি run-এ এই একই লিংক থাকবে। START FIXED LINK চাপুন।"
 
         # --- Way B: Cloudflare API (create or reuse "omni-ai" named tunnel) ---
-        api_token = (api_token or "").strip() or str(self._secrets().get("api_token") or self._env("CF_API_TOKEN"))
-        account_id = (account_id or "").strip() or str(self._secrets().get("account_id") or self._env("CF_ACCOUNT_ID"))
+        api_token = self._clean_secret(api_token) or self._clean_secret(
+            str(self._secrets().get("api_token") or self._env("CF_API_TOKEN")))
+        account_raw = account_id or str(self._secrets().get("account_id") or self._env("CF_ACCOUNT_ID"))
+        account_id = self._extract_account_id(str(account_raw))
         if not api_token or not account_id:
             return False, "Fixed URL বানাতে Cloudflare API Token + Account ID দিন, অথবা Tunnel Token (Zero Trust) paste করুন।"
+        if not re.fullmatch(r"[0-9a-f]{32}", account_id):
+            return False, ("Account ID ঠিক নেই — Account ID হলো 32 অক্ষরের কোড (Zone ID নয়!)। "
+                           "dash.cloudflare.com-এ গিয়ে বাঁদিকের sidebar-এ অথবা URL-এর "
+                           "dash.cloudflare.com/<Account ID>/ অংশে পাবেন। পুরো dashboard URL paste করলেও চলবে।")
         try:
-            listing = self._cf_api("GET", f"/accounts/{account_id}/cfd_tunnel?name={FIXED_TUNNEL_NAME}", api_token)
-            existing = (listing.get("result") or [])
-            tunnel = existing[0] if existing else None
             secret_b64 = base64.b64encode(os.urandom(32)).decode()
+            tunnel = None
+            try:
+                listing = self._cf_api("GET", f"/accounts/{account_id}/cfd_tunnel?name={FIXED_TUNNEL_NAME}", api_token)
+                existing = (listing.get("result") or [])
+                tunnel = existing[0] if existing else None
+            except RuntimeError as list_err:
+                # Listing can be denied even when an Edit-scoped token may still
+                # CREATE. Try create directly; if that also fails, explain why.
+                try:
+                    created = self._cf_api("POST", f"/accounts/{account_id}/cfd_tunnel", api_token,
+                                           {"name": FIXED_TUNNEL_NAME, "tunnel_secret": secret_b64})
+                    tunnel = created.get("result") or {}
+                except RuntimeError as create_err:
+                    joined = " ".join(getattr(create_err, "cf_messages", []) or [str(create_err)]).lower()
+                    if "already exist" in joined or "duplicate" in joined:
+                        return False, ("omni-ai tunnel আগেই তৈরি আছে, কিন্তু এই PC-তে তার credentials নেই "
+                                       "(credentials শুধু তৈরির সময়ই পাওয়া যায়)। Zero Trust dashboard থেকে "
+                                       "Tunnel Token paste করে setup করুন, অথবা dashboard-এ পুরোনো tunnel delete করে আবার চেষ্টা করুন।")
+                    return False, self._diagnose_auth_failure(api_token, account_id, list_err)
             if tunnel is None:
                 created = self._cf_api("POST", f"/accounts/{account_id}/cfd_tunnel", api_token,
                                        {"name": FIXED_TUNNEL_NAME, "tunnel_secret": secret_b64})
@@ -487,6 +564,10 @@ class RemoteManager:
             url = self.fixed_url()
             return True, f"Fixed URL তৈরি হয়ে গেছে: {url} — প্রতি run-এ এই একই লিংক থাকবে।{dns_note} START FIXED LINK চাপুন।"
         except RuntimeError as e:
+            # Never surface a bare "Cloudflare API 403: Authentication error" —
+            # always explain WHAT is wrong (token vs Account ID vs permission).
+            if getattr(e, "status", None) in (401, 403):
+                return False, self._diagnose_auth_failure(api_token, account_id, e)
             return False, str(e)[:220]
 
     def start_tunnel_async(self, on_update=None) -> None:
