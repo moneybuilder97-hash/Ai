@@ -748,9 +748,20 @@ class TestPhase8BrainVoiceResearch(Base):
                 state["voice"] = voice
                 voice_saves.append(voice)
 
+        orb_record = {"v": ""}
+
+        def fake_save_orb(v):
+            orb_record["v"] = v
+            return v
+
+        def fake_orb_voice():
+            return orb_record["v"] or state["voice"]
+
         with mock.patch.object(config, "tts_voice", side_effect=lambda: state["voice"]), \
                 mock.patch.object(config, "save_persona_gender", side_effect=fake_save_persona), \
                 mock.patch.object(config, "save_voice_settings", side_effect=fake_save_voice), \
+                mock.patch.object(config, "save_orb_voice", side_effect=fake_save_orb), \
+                mock.patch.object(config, "orb_voice", side_effect=fake_orb_voice), \
                 mock.patch.object(config, "tts_model", return_value="gemini-3.8-flash-lite-tts"):
             code, r = self.call("/api/persona", {"gender": "aria"})
             self.assertTrue(r["ok"], r)
@@ -759,8 +770,8 @@ class TestPhase8BrainVoiceResearch(Base):
             self.assertEqual(voice_saves, ["Aoede"])
             code, r = self.call("/api/persona", {"gender": "orb"})
             self.assertEqual(r["gender"], "orb")
-            self.assertEqual(r["voice"], "Aoede")  # orb keeps its designated voice
-            self.assertEqual(len(voice_saves), 1)  # no forced change for orb
+            self.assertEqual(r["voice"], "Fenrir")  # back to Sir's recorded Orb (designated) voice
+            self.assertEqual(voice_saves, ["Aoede", "Fenrir"])
             code, r = self.call("/api/persona", {"gender": "junk"})
             self.assertEqual(code, 400)
 
@@ -779,6 +790,7 @@ class TestPhase8BrainVoiceResearch(Base):
         with mock.patch.object(config, "tts_voice", side_effect=lambda: state["voice"]), \
                 mock.patch.object(config, "save_voice_settings", side_effect=fake_save_voice), \
                 mock.patch.object(config, "save_persona_gender", side_effect=fake_save_persona), \
+                mock.patch.object(config, "save_orb_voice", return_value="Fenrir"), \
                 mock.patch.object(config, "persona_gender", return_value="orb"), \
                 mock.patch.object(config, "tts_model", return_value="gemini-3.8-flash-lite-tts"):
             code, r = self.call("/api/voice", {"voice": "Kore"})
@@ -855,6 +867,100 @@ class TestPhase8BrainVoiceResearch(Base):
         for marker in ("/api/persona", "syncAvatarToPersona", "syncAvatarToVoiceGender",
                        "personaGenderForVoice", "pickAckLine", "persona_gender"):
             self.assertIn(marker, js)
+
+
+class TestPhase8FollowUp(Base):
+    """User follow-up fixes: Orb return, Bangla news via Gemini, brisk +
+    structured unique speech, blueprint card-flow design."""
+
+    def _read(self, rel):
+        import pathlib as _pl
+        return (_pl.Path(__file__).resolve().parent.parent / "omni_pc" / "web" / rel).read_text(encoding="utf-8")
+
+    def test_orb_voice_recorded_and_restored(self):
+        state = {"voice": "Kore", "gender": "orb"}
+        orb_record: dict = {}
+
+        def fake_save_persona(g):
+            state["gender"] = g
+            return g
+
+        def fake_save_voice(model=None, voice=None):
+            if voice:
+                state["voice"] = voice
+
+        def fake_save_orb(v):
+            orb_record["v"] = v
+            return v
+
+        def fake_orb_voice():
+            return orb_record.get("v") or state["voice"]
+
+        with mock.patch.object(config, "tts_voice", side_effect=lambda: state["voice"]), \
+                mock.patch.object(config, "persona_gender", side_effect=lambda: state["gender"]), \
+                mock.patch.object(config, "save_persona_gender", side_effect=fake_save_persona), \
+                mock.patch.object(config, "save_voice_settings", side_effect=fake_save_voice), \
+                mock.patch.object(config, "save_orb_voice", side_effect=fake_save_orb), \
+                mock.patch.object(config, "orb_voice", side_effect=fake_orb_voice), \
+                mock.patch.object(config, "tts_model", return_value="gemini-3.8-flash-lite-tts"):
+            # Leave Orb for Male: Kore (the Orb voice) is remembered, Fenrir speaks.
+            code, r = self.call("/api/persona", {"gender": "male"})
+            self.assertEqual(orb_record.get("v"), "Kore")
+            self.assertEqual(r["voice"], "Fenrir")
+            # Come back to Orb: Kore is restored — she can always return.
+            code, r = self.call("/api/persona", {"gender": "orb"})
+            self.assertEqual(r["gender"], "orb")
+            self.assertEqual(r["voice"], "Kore")
+
+    def test_bangla_news_via_gemini_in_brief(self):
+        items = [{"title": "Senate passes chip controls", "source": "Al Jazeera",
+                  "link": "https://example.com/a", "summary": "s"}]
+        fake_memory = mock.Mock()
+        fake_memory.last_unfinished.return_value = None
+        with mock.patch.dict(os.environ, {"OMNI_STARTUP_BRIEF": "1", "OMNI_STARTUP_NEWS": "1"}), \
+                mock.patch.object(server, "MEMORY", fake_memory), \
+                mock.patch.object(server.news, "fetch_top_news", return_value=[dict(x) for x in items]), \
+                mock.patch.object(server, "_bangla_news_brief",
+                                  return_value={"speech_text": "সিনেট চিপ নিয়ন্ত্রণ পাস করেছে Sir।",
+                                                "titles_bn": ["সিনেট চিপ নিয়ন্ত্রণ পাস করেছে"]}):
+            payload = server.build_startup_brief(include_news=True, complete=True)
+            self.assertIn("সিনেট চিপ নিয়ন্ত্রণ পাস করেছে Sir।", payload["speech_text"])
+            self.assertEqual(payload["news"][0].get("title_bn"), "সিনেট চিপ নিয়ন্ত্রণ পাস করেছে")
+        with mock.patch.dict(os.environ, {"OMNI_STARTUP_BRIEF": "1", "OMNI_STARTUP_NEWS": "1"}), \
+                mock.patch.object(server, "MEMORY", fake_memory), \
+                mock.patch.object(server.news, "fetch_top_news", return_value=[dict(x) for x in items]), \
+                mock.patch.object(server, "_bangla_news_brief", return_value=None):
+            payload = server.build_startup_brief(include_news=True, complete=True)
+            self.assertIn("Senate passes chip controls", payload["speech_text"])  # honest fallback
+
+    def test_prompt_structure_and_length_rules(self):
+        self.assertIn("STRUCTURE & CONSISTENCY RULE", agent.NEVER_REFUSE_RULE)
+        self.assertIn("LANGUAGE RULE", agent.NEVER_REFUSE_RULE)
+        self.assertIn("max 12-18 words", agent.SYSTEM_PROMPT)
+
+    def test_speech_cap_and_fuzzy_vary(self):
+        self.assertEqual(agent._speech_text("ছোট উত্তর Sir।"), "ছোট উত্তর Sir।")
+        long_text = ("কথা " * 200).strip()
+        spoken = agent._speech_text(long_text)
+        self.assertLess(len(spoken), 560)
+        self.assertIn("বিস্তারিতটা লিখে দিয়েছি", spoken)
+        mem = task_memory.TaskMemory(os.path.join(tempfile.mkdtemp(), "mem.json"))
+        mem.record_spoken("Chrome খুলে দিয়েছি Sir।")
+        with mock.patch.object(agent.task_memory, "MEMORY", mem):
+            orch = Orchestrator(PCController())
+            self.assertNotEqual(orch._vary_reply("Chrome খুলেছি Sir।"), "Chrome খুলেছি Sir।")
+            self.assertEqual(orch._vary_reply("YouTube-এ গোপাল ভাঁড় খুলেছি Sir।"),
+                             "YouTube-এ গোপাল ভাঁড় খুলেছি Sir।")
+
+    def test_followup_ui_static(self):
+        html = self._read("index.html")
+        self.assertRegex(html, r"/app\.js\?v=\d+_\d+")
+        js = self._read("app.js")
+        for marker in ("currentPersonaGender", "drawBpWires", "bp-card", "bp-flow-wrap", "title_bn"):
+            self.assertIn(marker, js)
+        css = self._read("style.css")
+        for marker in (".bp-card", ".bp-wire", ".bp-flow-wrap", "bpDash"):
+            self.assertIn(marker, css)
 
 
 class TestPromptsAndSpeed(Base):

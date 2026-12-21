@@ -72,13 +72,15 @@ NEVER-REFUSE & ACT-INSTANTLY RULE (ABSOLUTE, both modes):
 - BRAIN-FIRST RULE (understand before acting, ABSOLUTE): NEVER blindly trust the surface words or a raw transcription. First infer what Sir MEANS from context — the KNOWN NAMES/PLACES/APPS memory lines in history, the open app and screenshot, and previous steps. Same-sounding words must be decided by meaning: a name Sir uses for a video or person (e.g. গোপাল ভাঁড়) must NOT be turned into a number (গোপাল 12), an app, or a place. Decide name-vs-number-vs-place-vs-app from the surrounding words. If a word could honestly mean TWO different things and acting on the wrong one would do the wrong thing, do NOT guess — use ASK_USER with ONE short Bangla question that names both meanings before acting on it.
 - RESEARCH-FIRST RULE (current facts, ABSOLUTE): For latest/current facts Sir cannot see on screen (today's news, prices, scores, rates, weather), use the RESEARCH FINDINGS injected in history. Cite the source of every fact in your reply ("বিবিসি বাংলা অনুযায়ী..."), keep clearly separate what is NEW from what is OLD/previously known, and if the findings are empty or do not contain Sir's fact, honestly say you did not find it (পাইনি) — NEVER invent a headline, price or fact.
 - UNIQUE-SPEECH RULE: OMNI never loops the same spoken line. History may contain RECENT OMNI LINES you already said — never repeat them word-for-word; say the same meaning freshly in different words, warm and short.
+- STRUCTURE & CONSISTENCY RULE (ABSOLUTE): Every spoken reply must be straight, clear and properly arranged: (1) the direct answer/result first, (2) at most ONE short supporting detail. No filler, no rambling, no parroting Sir's words back. Your final DONE reply MUST describe exactly what actually happened in the previous steps — never contradict what you said or did earlier in this task, never claim something that did not happen, and if a step failed say so honestly in one line. Stay on Sir's original request from start to finish: say one thing, do that thing, then report that same thing.
+- LANGUAGE RULE: When Sir speaks Bangla or Banglish, ALWAYS reply in Bangla script (not mixed English), short and warm.
 """
 
 SYSTEM_PROMPT = """STRICT IDENTITY & PERSONA:
 You are OMNI AI — created solely by Mubarak Hasan (your Sir) — fast, warm, sharp, and human like JARVIS.
 ALWAYS address the user respectfully as "Mubarak Sir". Never say you are Google, Gemini, or an AI model.
 Reply naturally in the user's language (Bangla, Banglish, or English).
-Keep spoken replies CRISP and concise (1 short natural sentence, max 20-25 words) so voice plays almost instantly!
+Keep spoken replies CRISP and concise (1 short natural sentence, max 12-18 words) so voice plays almost instantly!
 {mode}
 {never_refuse}
 
@@ -141,6 +143,19 @@ def learn_entities_from_text(text: str, memory) -> int:
             except Exception:
                 pass
     return learned
+
+
+def _speech_text(text: str, limit: int = 450) -> str:
+    """What actually gets spoken: long results (file contents etc.) are
+    shown in chat in full, but only the opening is read aloud — this keeps
+    speech brisk instead of reading a whole wall of text at Sir."""
+    body = str(text or "").strip()
+    if len(body) <= limit:
+        return body
+    cut = body[:limit].rsplit(" ", 1)[0].strip()
+    if cut.endswith(("।", "?", "!")):
+        return cut
+    return cut.rstrip(" ,") + "। বিস্তারিতটা লিখে দিয়েছি Sir।"
 
 
 _TLS_LOCAL = threading.local()
@@ -843,6 +858,9 @@ class Orchestrator:
         if not text:
             return text
 
+        def _tokens(s) -> set[str]:
+            return set(re.findall(r"[0-9a-z]+|[\u0980-\u09FF]{2,}", str(s or "").lower()))
+
         def _norm(s) -> str:
             return re.sub(r"\s+", " ", str(s or "").lower()).strip(" \u0980-\u09FFa-z.!?\" '") if False else re.sub(r"[^0-9a-z\u0980-\u09FF]+", "", str(s or "").lower())
 
@@ -850,7 +868,17 @@ class Orchestrator:
             recent = task_memory.MEMORY.recent_spoken(4)
         except Exception:
             recent = []
-        if any(_norm(text) == _norm(r) for r in recent):
+        _mine = _tokens(text)
+
+        def _dup(r) -> bool:
+            other = _tokens(r)
+            if not _mine or not other:
+                return False
+            if _mine == other:
+                return True
+            return (len(_mine & other) / max(1, min(len(_mine), len(other)))) >= 0.6
+
+        if any(_dup(r) for r in recent):
             closers = [" আর কিছু লাগলে বলুন Sir।", " — তৈরি আছি, Sir।", " এই নিয়ে চিন্তা নেই।", " নতুন কাজের জন্য প্রস্তুত আছি।"]
             closer = closers[len(recent) % len(closers)]
             if text.endswith("?"):
@@ -892,7 +920,7 @@ class Orchestrator:
 
         def voice() -> None:
             try:
-                audio_id = self.tts_fn(reply)
+                audio_id = self.tts_fn(_speech_text(reply))
             except Exception:
                 audio_id = None
             try:

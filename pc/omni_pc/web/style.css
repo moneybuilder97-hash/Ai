@@ -490,3 +490,35 @@ body.mode-agent #archHomeSlot{display:block}
 .startup-news a:hover{text-decoration:underline}
 .startup-news .news-source{color:var(--t3);font-family:"JetBrains Mono",monospace;font-size:9.5px;margin-left:5px;white-space:nowrap}
 #phone.float-mode .startup-card{display:none}
+
+/* ---- Blueprint card flow (নকশা): cards joined by curved wires ---- */
+.bp-flow-wrap{position:relative;display:flex;flex-direction:column;gap:28px;padding:4px 2px}
+.bp-wires{position:absolute;left:0;top:0;pointer-events:none;overflow:visible;z-index:0}
+.bp-wire{fill:none;stroke:rgba(0,229,255,.45);stroke-width:2;stroke-dasharray:5 4}
+.bp-wire.traveled{stroke:#00e676;stroke-dasharray:none;filter:drop-shadow(0 0 3px rgba(0,230,118,.7))}
+.bp-wire.active{stroke:#ffb300;stroke-dasharray:6 4;animation:bpDash 1s linear infinite}
+.bp-wire.alert{stroke:#ff5252;stroke-dasharray:none;filter:drop-shadow(0 0 3px rgba(255,82,82,.7))}
+@keyframes bpDash{to{stroke-dashoffset:-20}}
+.bp-wire-dot{fill:var(--p)}
+.bp-card{width:82%;position:relative;z-index:1;background:var(--elev);border:1px solid var(--line);border-radius:14px;padding:10px 12px;font-size:13px;color:var(--t2);box-shadow:0 0 0 rgba(0,0,0,0)}
+.bp-card.side-l{align-self:flex-start}
+.bp-card.side-r{align-self:flex-end}
+.bp-card-head{display:flex;align-items:center;gap:8px}
+.bp-num{width:22px;height:22px;flex:none;border-radius:50%;border:1px solid var(--p);color:var(--p);display:grid;place-items:center;font-family:Orbitron;font-size:10px;font-weight:700}
+.bp-card .bp-agent{font-family:Orbitron;font-size:9.5px;font-weight:700;letter-spacing:.06em;color:var(--p);border:1px solid rgba(0,229,255,.4);border-radius:999px;padding:2px 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bp-card .bp-st{margin-left:auto;font-family:"JetBrains Mono";font-size:9px;padding:1px 7px;border-radius:999px;border:1px solid var(--line);text-transform:uppercase;white-space:nowrap}
+.bp-card .bp-task{color:var(--t1);margin-top:6px;line-height:1.4;word-break:break-word}
+.bp-report{font-size:11px;color:var(--t3);margin-top:4px;line-height:1.35;word-break:break-word}
+.bp-card.active{border-color:rgba(255,179,0,.65);box-shadow:0 0 14px rgba(255,179,0,.18)}
+.bp-card.active .bp-st{color:var(--warn);border-color:rgba(255,179,0,.5)}
+.bp-card.done{opacity:.72;border-color:rgba(0,230,118,.35)}
+.bp-card.done .bp-st{color:var(--ok);border-color:rgba(0,230,118,.4)}
+.bp-card.failed{border-color:rgba(244,67,54,.6);animation:bpFailBlink 1.1s infinite}
+@keyframes bpFailBlink{50%{border-color:rgba(244,67,54,.25)}}
+.bp-card.failed .bp-st{color:#ff6b5e;border-color:rgba(244,67,54,.5)}
+
+/* Agent Mode home stage is narrower — shrink nodes so labels stay readable */
+.arch-home-slot .arch-stage{height:330px;min-height:330px}
+.arch-home-slot .node-orb{width:36px;height:36px;font-size:15px}
+.arch-home-slot .node-name{font-size:8px;max-width:74px}
+.arch-home-slot .node-task{font-size:8px;max-width:74px}

@@ -560,7 +560,7 @@ def synthesize_gemini_tts(
             STATE.log("VOICE", f"gender lock: {_requested_voice} -> {chosen_voice}")
         except Exception:
             pass
-    chosen_style = (style or "warm, natural, human, clear and brisk").strip()
+    chosen_style = (style or "warm, natural, human, clear, brisk and moderately fast, lively conversational pace (never slow or drawn-out, never rushed)").strip()
 
     ordered_models: list[str] = []
     for m in (
@@ -706,6 +706,59 @@ def _startup_reminder(task: dict) -> str:
     return f"আগের কাজের প্রসঙ্গে: {goal}।"
 
 
+def _bangla_news_brief(items: list[dict]) -> dict | None:
+    """Sir's feedback: headlines must be SPOKEN IN BANGLA. Let Gemini (Sir's
+    own key) rewrite the fetched items as a natural Bangla news script plus
+    Bangla titles for the screen. Returns {"speech_text", "titles_bn"} or
+    None on any failure — the caller then composes the headlines as fetched."""
+    if os.environ.get("OMNI_NEWS_BANGLA") == "0":
+        return None
+    key = config.api_key()
+    if not key or not items:
+        return None
+    listing_lines = []
+    for i, it in enumerate(items, 1):
+        listing_lines.append(f"{i}. [{it.get('source', '')}] {it.get('title', '')} — {it.get('summary', '')}"[:300])
+    prompt = ("তুমি Omni-র বাংলা সংবাদ পাঠক। নিচের আজকের শিরোনামগুলো পড়ে শুধু JSON দাও, কোনো ব্যাখ্যা নয়: "
+              "{\"speech_text\": \"...\", \"titles_bn\": [\"...\"]}। "
+              "speech_text হবে পরিষ্কার বাংলায় মুখে বলার মতো করে লেখা — প্রতি খবরে ১-২ বাক্য, source-এর নাম বাংলায় বলবে, "
+              "মোট ৪৫-৬০ সেকেন্ডে বলা যায় এমন দৈর্ঘ্য; সরাসরি প্রথম খবর দিয়েই শুরু করবে, সালাম বা ভূমিকা নয়। "
+              "titles_bn হবে প্রতিটা শিরোনামের স্বাভাবিক বাংলা অনুবাদ, একই ক্রমে।\n" + "\n".join(listing_lines))
+    base = config.get("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com").rstrip("/")
+    payload = {"contents": [{"role": "user", "parts": [{"text": prompt}]}],
+               "generationConfig": {"temperature": 0.3, "maxOutputTokens": 900, "responseMimeType": "application/json"}}
+    conn = None
+    try:
+        parts = urllib.parse.urlsplit(base)
+        conn_cls = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+        conn = conn_cls(parts.hostname, parts.port or (443 if parts.scheme == "https" else 80), timeout=20)
+        path = (parts.path or "").rstrip("/") + "/v1beta/models/" + config.model_name() + ":generateContent"
+        conn.request("POST", path, body=json.dumps(payload).encode("utf-8"),
+                     headers={"Content-Type": "application/json", "x-goog-api-key": key})
+        resp = conn.getresponse()
+        raw = resp.read().decode("utf-8", "ignore")
+        if resp.status != 200:
+            return None
+        data = json.loads(raw)
+        text_out = "".join(part.get("text", "") for part in data["candidates"][0]["content"]["parts"] if not part.get("thought")).strip()
+        text_out = text_out.replace("```json", " ").replace("```", " ").strip()
+        start, end = text_out.find("{"), text_out.rfind("}")
+        if start == -1 or end <= start:
+            return None
+        obj = json.loads(text_out[start:end + 1])
+        speech = str(obj.get("speech_text") or "").strip()
+        titles = [str(x).strip() for x in (obj.get("titles_bn") or []) if str(x).strip()]
+        return {"speech_text": speech, "titles_bn": titles} if speech else None
+    except Exception:
+        return None
+    finally:
+        try:
+            if conn is not None:
+                conn.close()
+        except Exception:
+            pass
+
+
 def build_startup_brief(include_news: bool = True, complete: bool = True) -> dict:
     """Reminder-only when include_news is False (fast path for /api/state);
     the background refresh rebuilds it complete with real fetched headlines."""
@@ -742,11 +795,18 @@ def build_startup_brief(include_news: bool = True, complete: bool = True) -> dic
         parts.append(reminder)
     if settings.get("news"):
         if items:
-            lines = []
-            for idx, it in enumerate(items, 1):
-                lines.append(f"{idx}. {it['title']} ({it['source']})")
-            parts.append("সর্বশেষ খবরের শিরোনাম: " + "। ".join(lines) + "।")
-            parts.append("চাইলে কোনো খবরের বিস্তারিত পড়ে শোনাতে পারি।")
+            _bn = _bangla_news_brief(items)
+            if _bn:
+                for _idx, _title_bn in enumerate(_bn.get("titles_bn") or []):
+                    if _title_bn and _idx < len(items):
+                        items[_idx]["title_bn"] = _title_bn[:220]
+                parts.append(_bn["speech_text"])
+            else:
+                lines = []
+                for idx, it in enumerate(items, 1):
+                    lines.append(f"{idx}. {it['title']} ({it['source']})")
+                parts.append("সর্বশেষ খবরের শিরোনাম: " + "। ".join(lines) + "।")
+                parts.append("চাইলে কোনো খবরের বিস্তারিত পড়ে শোনাতে পারি।")
         elif complete:
             parts.append("এই মুহূর্তে নতুন খবর পাইনি।")
     speech = " ".join(parts)
@@ -1166,7 +1226,13 @@ def make_handler(ctx: Ctx):
                 if not gender:
                     return self._json({"ok": False, "error": "bad gender"}, 400)
                 _current_voice = config.tts_voice()
-                _corrected = config.ensure_gender_voice(_current_voice, gender)
+                _prev_gender = config.persona_gender()
+                if gender == "orb":
+                    _corrected = config.orb_voice()  # back to Sir's own Orb voice
+                else:
+                    if _prev_gender == "orb":
+                        config.save_orb_voice(_current_voice)  # remember it before locking away
+                    _corrected = config.ensure_gender_voice(_current_voice, gender)
                 config.save_persona_gender(gender)
                 if _corrected != _current_voice:
                     config.save_voice_settings(voice=_corrected)
@@ -1180,12 +1246,16 @@ def make_handler(ctx: Ctx):
             if path == "/api/voice":
                 model = data.get("model")
                 voice = data.get("voice")
+                _pre_voice = config.tts_voice()
+                _pre_persona = config.persona_gender()
                 config.save_voice_settings(
                     model=str(model) if model is not None else None,
                     voice=str(voice) if voice is not None else None,
                 )
                 _persona = config.persona_gender()
                 if voice is not None:
+                    if _pre_persona == "orb":
+                        config.save_orb_voice(_pre_voice)
                     _vg = config.voice_gender(config.tts_voice())
                     if _vg:
                         _persona = config.save_persona_gender(_vg)

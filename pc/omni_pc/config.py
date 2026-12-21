@@ -222,3 +222,25 @@ def save_persona_gender(gender: str) -> str:
 def resolve_speech_voice(voice: str | None = None) -> str:
     """What the server must actually speak with right now."""
     return ensure_gender_voice(voice if voice is not None else tts_voice(), persona_gender())
+
+
+def orb_voice() -> str:
+    """The voice Orb mode is designated to use. Recorded whenever Sir leaves
+    Orb for a gendered persona (and whenever a voice is saved while in Orb),
+    so Female/Male -> Orb always returns to Sir's own Orb voice instead of
+    being stuck on the locked gender voice. Falls back to the saved voice
+    while in Orb, else the male designated default (Fenrir)."""
+    saved = get("OMNI_ORB_VOICE", "").strip()
+    if saved and voice_gender(saved):
+        return saved
+    if persona_gender() == "orb":
+        return tts_voice()
+    return _DEFAULT_VOICE_BY_GENDER["male"]
+
+
+def save_orb_voice(voice: str) -> str:
+    v = str(voice or "").strip()
+    if v and voice_gender(v):
+        _set_env_var("OMNI_ORB_VOICE", v)
+        return v
+    return orb_voice()

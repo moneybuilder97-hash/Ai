@@ -179,6 +179,7 @@
 
   let currentTtsModel = "gemini-3.8-flash-lite-tts";
   let currentTtsVoice = "Fenrir";
+  let currentPersonaGender = "orb";
   let draftTtsModel = currentTtsModel;
   let draftTtsVoice = currentTtsVoice;
   let voiceFilter = "ALL";
@@ -1587,19 +1588,27 @@
     return v ? String(v.gender || "").toLowerCase() : "";
   }
   function syncAvatarToPersona(gender) {
-    if (!avatarChips || !gender || gender === "orb") return;
+    if (!gender) return;
+    currentPersonaGender = gender;
+    if (!avatarChips || gender === "orb") return;  // orb: first chip listener already swapped the picture
     const av = gender === "female" ? "aria.jpg" : gender === "male" ? "archer.jpg" : "";
     if (!av) return;
     avatarChips.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.av === av));
     try { localStorage.setItem("omni_avatar", av); } catch (_) {}
     applyAvatarSelection(av);
   }
-  function syncAvatarToVoiceGender(voiceName) { syncAvatarToPersona(personaGenderForVoice(voiceName)); }
+  function syncAvatarToVoiceGender(voiceName) {
+    // In Orb mode the voice is Sir's designated one — a voice event must NOT
+    // drag the avatar back to Female/Male (that made Orb unreachable).
+    if (currentPersonaGender === "orb") return;
+    syncAvatarToPersona(personaGenderForVoice(voiceName));
+  }
 
   document.querySelectorAll(".av-chip[data-av]").forEach((chip) => {
     chip.addEventListener("click", async () => {
       const av = chip.dataset.av;
       const gender = av === "aria.jpg" ? "female" : av === "archer.jpg" ? "male" : "orb";
+      currentPersonaGender = gender;
       try {
         const res = await fetch("/api/persona", { method: "POST", headers: getHeaders(true), body: JSON.stringify({ gender }) });
         if (!res.ok) return;
@@ -1622,6 +1631,7 @@
         if (res.ok && data.ok) {
           currentTtsModel = data.model || ttsModelSelect.value;
           currentTtsVoice = data.voice || draftTtsVoice;
+          if (data.persona_gender) currentPersonaGender = data.persona_gender;
           if (voiceBadge) voiceBadge.textContent = `🎙️ ${currentTtsVoice}`;
           syncAvatarToVoiceGender(currentTtsVoice);
           JarvisSfx.playUplinkConfirm(); soulOverlay.hidden = true; showToast(`ভয়েস সেভ হয়েছে: ${currentTtsVoice}`); scheduleMicRestart(240);
@@ -2005,6 +2015,56 @@
 
   const BP_AGENT_SHORT = { NEXUS_PLANNER: "MAIN", SPECTRA_VISION: "VISION", EXECUTOR_BOT: "EXECUTOR", GUARDIAN_CORE: "GUARDIAN" };
   const BP_STATUS_LABEL = { pending: "Pending", active: "Running", running: "Running", done: "Done", failed: "Failed" };
+  function drawBpWires(wrap, svg, steps) {
+    if (!wrap || !svg) return;
+    const cards = wrap.querySelectorAll(".bp-card");
+    if (cards.length < 2) { svg.innerHTML = ""; return; }
+    const W = wrap.offsetWidth, H = wrap.offsetHeight;
+    if (!W || !H) return;
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    svg.setAttribute("width", String(W));
+    svg.setAttribute("height", String(H));
+    const NS = "http://www.w3.org/2000/svg";
+    svg.innerHTML = "";
+    const bulge = 36;
+    for (let i = 0; i < cards.length - 1; i++) {
+      const a = cards[i], b = cards[i + 1];
+      const x1 = a.offsetLeft + a.offsetWidth * (i % 2 === 0 ? 0.78 : 0.22);
+      const y1 = a.offsetTop + a.offsetHeight;
+      const x2 = b.offsetLeft + b.offsetWidth * (i % 2 === 0 ? 0.22 : 0.78);
+      const y2 = b.offsetTop;
+      const dy = Math.max(18, (y2 - y1) / 2);
+      const dir = i % 2 === 0 ? 1 : -1;
+      const nextSt = (steps[i + 1] && steps[i + 1].status) || "";
+      const cls = nextSt === "failed" ? "bp-wire alert"
+        : nextSt === "active" || nextSt === "running" ? "bp-wire active"
+        : (steps[i].status === "done" ? "bp-wire traveled" : "bp-wire");
+      const path = document.createElementNS(NS, "path");
+      path.setAttribute("class", cls);
+      path.setAttribute("d", `M ${x1} ${y1} C ${x1 + dir * bulge} ${y1 + dy}, ${x2 - dir * bulge} ${y2 - dy}, ${x2} ${y2}`);
+      svg.appendChild(path);
+      [[x1, y1], [x2, y2]].forEach(([cx, cy]) => {
+        const c = document.createElementNS(NS, "circle");
+        c.setAttribute("cx", String(cx)); c.setAttribute("cy", String(cy)); c.setAttribute("r", "3.2");
+        c.setAttribute("class", "bp-wire-dot");
+        svg.appendChild(c);
+      });
+    }
+  }
+
+  if (!window.__bpResizeWired) {
+    window.__bpResizeWired = true;
+    window.addEventListener("resize", () => {
+      const wrap = blueprintList && blueprintList.querySelector(".bp-flow-wrap");
+      const svg = wrap && wrap.querySelector(".bp-wires");
+      if (!wrap || !svg) return;
+      const fakeSteps = Array.from(wrap.querySelectorAll(".bp-card")).map((c) => ({
+        status: c.classList.contains("failed") ? "failed" : c.classList.contains("active") ? "active" : c.classList.contains("done") ? "done" : ""
+      }));
+      drawBpWires(wrap, svg, fakeSteps);
+    });
+  }
+
   function renderBlueprint(bp, queue) {
     const steps = (bp && bp.steps) || [];
     if (blueprintMini) {
@@ -2024,16 +2084,28 @@
     if (blueprintList) {
       blueprintList.innerHTML = "";
       if (!steps.length) {
-        const empty = document.createElement("div"); empty.className = "bp-step";
-        empty.textContent = "নকশা এখনো তৈরি হয়নি — Agent Mode-এ কাজ দিলেই এখানে ভাগ করে দেখা যাবে।";
+        const empty = document.createElement("div"); empty.className = "bp-card";
+        empty.textContent = "নকশা এখনো তৈরি হয়নি — Agent Mode-এ কাজ দিলেই এখানে কার্ডে কার্ডে ভাগ করে দেখা যাবে।";
         blueprintList.appendChild(empty);
+      } else {
+        // নকশা as a card flow: one card per step, curved wires snake from
+        // card to card (green = travelled, amber pulse = running, red = failed).
+        const wrap = document.createElement("div");
+        wrap.className = "bp-flow-wrap";
+        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.classList.add("bp-wires");
+        svg.setAttribute("aria-hidden", "true");
+        wrap.appendChild(svg);
+        steps.forEach((s, i) => {
+          const card = document.createElement("div");
+          card.className = "bp-card side-" + (i % 2 === 0 ? "l" : "r") + " " + (s.status || "");
+          const report = s.report ? `<div class="bp-report">${escapeHtml(s.report)}</div>` : "";
+          card.innerHTML = `<div class="bp-card-head"><span class="bp-num">${i + 1}</span><span class="bp-agent">${escapeHtml(s.worker_label || s.agent || "")}</span><span class="bp-st">${escapeHtml(BP_STATUS_LABEL[s.status] || s.status || "")}</span></div><div class="bp-task">${escapeHtml(s.task || "")}</div>${report}`;
+          wrap.appendChild(card);
+        });
+        blueprintList.appendChild(wrap);
+        requestAnimationFrame(() => drawBpWires(wrap, svg, steps));
       }
-      steps.forEach((s, i) => {
-        const row = document.createElement("div");
-        row.className = "bp-step " + (s.status || "");
-        row.innerHTML = `<span class="bp-connector">${i + 1}.</span><span class="bp-agent">${escapeHtml(s.worker_label || s.agent || "")}</span><span class="bp-task">${escapeHtml(s.task || "")}</span><span class="bp-st">${escapeHtml(BP_STATUS_LABEL[s.status] || s.status || "")}</span>`;
-        blueprintList.appendChild(row);
-      });
     }
     renderQueue(queue);
   }
@@ -2462,7 +2534,7 @@
       startupNewsListEl.innerHTML = "";
       items.forEach((item) => {
         const li = document.createElement("li");
-        const title = String(item.title || "").trim();
+        const title = String(item.title_bn || item.title || "").trim();
         if (!title) return;
         if (item.link) {
           const a = document.createElement("a");
