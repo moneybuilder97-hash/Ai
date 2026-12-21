@@ -162,7 +162,7 @@
   let continuousMicMode = false;
   let isListening = false;
   let isBusy = false;
-  let isSpeakingAudio = false;
+  let isSpeakingAudio = false; window.__omniSpeaking = false;
   let speakingStartedAt = 0;
   let micRestartTimer = null;
   let currentMode = "ASSISTANT";
@@ -283,6 +283,13 @@
       return c;
     }
 
+    // Phase 5 SFX: user volume (Settings slider) + ducking under OMNI's voice.
+    let sfxVolume = 0.7;
+    function setSfxVolume(v) { sfxVolume = Math.max(0, Math.min(1, Number(v) || 0)); }
+    function duckFactor() { try { return window.__omniSpeaking ? 0.3 : 1; } catch (_) { return 1; } }
+    function volPeak(peak) { return peak * sfxVolume * duckFactor(); }
+    function vary() { return 0.97 + Math.random() * 0.06; }  // slight pitch change every play
+
     function tone(c, type, f0, f1, offset, dur, peak) {
       const t0 = c.currentTime + offset;
       const t1 = t0 + Math.max(0.03, dur);
@@ -292,7 +299,7 @@
       osc.frequency.setValueAtTime(Math.max(32, f0), t0);
       if (f1 !== f0) osc.frequency.exponentialRampToValueAtTime(Math.max(32, f1), t1);
       gain.gain.setValueAtTime(0.0001, t0);
-      gain.gain.linearRampToValueAtTime(peak, t0 + Math.min(0.016, dur * 0.28));
+      gain.gain.linearRampToValueAtTime(volPeak(peak), t0 + Math.min(0.016, dur * 0.28));
       gain.gain.exponentialRampToValueAtTime(0.0001, t1);
       osc.connect(gain);
       gain.connect(sharedCompressor || c.destination);
@@ -314,7 +321,7 @@
       modGain.gain.setValueAtTime(modDepth, t0);
       modGain.gain.exponentialRampToValueAtTime(1, t1);
       outGain.gain.setValueAtTime(0.0001, t0);
-      outGain.gain.linearRampToValueAtTime(peak, t0 + 0.012);
+      outGain.gain.linearRampToValueAtTime(volPeak(peak), t0 + 0.012);
       outGain.gain.exponentialRampToValueAtTime(0.0001, t1);
       mod.connect(modGain);
       modGain.connect(carrier.frequency);
@@ -339,7 +346,7 @@
       filter.frequency.exponentialRampToValueAtTime(Math.max(80, fEnd), t1);
       const gain = c.createGain();
       gain.gain.setValueAtTime(0.0001, t0);
-      gain.gain.linearRampToValueAtTime(peak, t0 + dur * 0.35);
+      gain.gain.linearRampToValueAtTime(volPeak(peak), t0 + dur * 0.35);
       gain.gain.exponentialRampToValueAtTime(0.0001, t1);
       src.connect(filter);
       filter.connect(gain);
@@ -439,10 +446,91 @@
       fmBell(c, 1318.5, 1978, 140, 0.14, 0.20, 0.16);
     }
 
+    function playStartupHumm() {
+      const c = readyCtx(); if (!c) return; const v = vary();
+      tone(c, "sine", 52 * v, 104 * v, 0.0, 1.1, 0.16);
+      whoosh(c, 240, 2600, 3.5, 0.15, 0.8, 0.05);
+      tone(c, "sine", 880 * v, 1320 * v, 0.55, 0.45, 0.045);
+    }
+    function playScanSweep() {
+      const c = readyCtx(); if (!c) return; const v = vary();
+      tone(c, "square", 1500 * v, 1500 * v, 0.0, 0.05, 0.035);
+      tone(c, "square", 1700 * v, 1700 * v, 0.11, 0.05, 0.035);
+      tone(c, "square", 1900 * v, 1900 * v, 0.22, 0.05, 0.035);
+      whoosh(c, 500, 3000, 4.5, 0.3, 0.5, 0.06);
+    }
+    function playPlanBeep(stepIdx) {
+      const c = readyCtx(); if (!c) return; const v = vary();
+      const base = 1050 + Math.min(6, Number(stepIdx) || 0) * 90;
+      tone(c, "sine", base * v, base * 1.25 * v, 0.0, 0.09, 0.07);
+    }
+    function playMeetingChime() {
+      const c = readyCtx(); if (!c) return; const v = vary();
+      tone(c, "sine", 880 * v, 880 * v, 0.0, 0.22, 0.08);
+      tone(c, "sine", 659 * v, 659 * v, 0.16, 0.3, 0.08);
+      [1318, 1568, 2093].forEach((hz, i) => tone(c, "sine", hz * v, hz * v, 0.3 + i * 0.07, 0.12, 0.04));
+    }
+    function playTravelWhoosh(ret) {
+      const c = readyCtx(); if (!c) return; const v = vary();
+      if (ret) whoosh(c, 2600 * v, 320, 5.0, 0.0, 0.5, 0.055);
+      else whoosh(c, 320, 2600 * v, 5.0, 0.0, 0.5, 0.055);
+    }
+    function playSplitClicks() {
+      const c = readyCtx(); if (!c) return; const v = vary();
+      for (let i = 0; i < 3; i++) tone(c, "square", 2100 * v, 1900 * v, i * 0.07, 0.035, 0.04);
+      tone(c, "sine", 1244 * v, 1244 * v, 0.24, 0.1, 0.05);
+    }
+    function playTypeTok() {
+      const c = readyCtx(); if (!c) return; const v = vary();
+      tone(c, "triangle", 920 * v, 610 * v, 0.0, 0.045, 0.035);
+    }
+    function playMouseClick() {
+      const c = readyCtx(); if (!c) return; const v = vary();
+      tone(c, "sine", 2350 * v, 2100 * v, 0.0, 0.035, 0.05);
+    }
+    function playBrowserSearch() {
+      const c = readyCtx(); if (!c) return; const v = vary();
+      whoosh(c, 700, 1800, 6.0, 0.0, 0.22, 0.035);
+      whoosh(c, 900, 2200, 6.0, 0.18, 0.22, 0.03);
+      tone(c, "sine", 1568 * v, 1568 * v, 0.42, 0.12, 0.045);
+    }
+    function playMemorySave() {
+      const c = readyCtx(); if (!c) return; const v = vary();
+      tone(c, "sine", 92 * v, 52 * v, 0.0, 0.28, 0.13);
+      tone(c, "square", 2900 * v, 2600 * v, 0.2, 0.04, 0.045);
+    }
+    function playCheckerOk() {
+      const c = readyCtx(); if (!c) return; const v = vary();
+      tone(c, "sine", 1318 * v, 1318 * v, 0.0, 0.1, 0.06);
+      tone(c, "sine", 1760 * v, 1760 * v, 0.09, 0.14, 0.06);
+    }
+    function playCheckerFail() {
+      const c = readyCtx(); if (!c) return; const v = vary();
+      tone(c, "sawtooth", 233 * v, 185 * v, 0.0, 0.26, 0.035);
+    }
+    function playFixSweep() {
+      const c = readyCtx(); if (!c) return; const v = vary();
+      whoosh(c, 2800, 380, 4.0, 0.0, 0.45, 0.05);
+      tone(c, "sine", 1568 * v, 1568 * v, 0.42, 0.14, 0.055);
+    }
+    function playNewsBoom() {
+      const c = readyCtx(); if (!c) return; const v = vary();
+      tone(c, "sine", 74 * v, 46 * v, 0.0, 0.3, 0.11);
+    }
+    function playDoneMelody() {
+      const c = readyCtx(); if (!c) return; const v = vary();
+      [1046, 1318, 1568].forEach((hz, i) => tone(c, "sine", hz * v, hz * v, i * 0.09, 0.16, 0.055));
+      tone(c, "sine", 65 * v, 82 * v, 0.3, 0.5, 0.05);
+    }
+
     return {
       playVoiceComm, playMicWake, playMicSleep, playScanPulse,
       playPortalOpen, playClickBlip, playTypeChime, playScrollGlide,
-      playHoloMorph, playGuardianAlert, playUplinkConfirm
+      playHoloMorph, playGuardianAlert, playUplinkConfirm,
+      playStartupHumm, playScanSweep, playPlanBeep, playMeetingChime,
+      playTravelWhoosh, playSplitClicks, playTypeTok, playMouseClick,
+      playBrowserSearch, playMemorySave, playCheckerOk, playCheckerFail,
+      playFixSweep, playNewsBoom, playDoneMelody, setSfxVolume
     };
   })();
 
@@ -1034,13 +1122,13 @@
   }
 
   if (shareScreenBtn) {
-    shareScreenBtn.addEventListener("click", () => { JarvisSfx.playScanPulse(); toggleScreenShare(); });
+    shareScreenBtn.addEventListener("click", () => { JarvisSfx.playScanPulse(); JarvisSfx.playScanSweep(); toggleScreenShare(); });
   }
   if (screenShareCloseBtn) {
     screenShareCloseBtn.addEventListener("click", () => { JarvisSfx.playClickBlip(); screenShareOverlay.hidden = true; });
   }
   if (screenShareRefreshBtn) {
-    screenShareRefreshBtn.addEventListener("click", () => { JarvisSfx.playScanPulse(); loadScreenSharePreview(); });
+    screenShareRefreshBtn.addEventListener("click", () => { JarvisSfx.playScanPulse(); JarvisSfx.playScanSweep(); loadScreenSharePreview(); });
   }
   if (screenShareAskBtn) {
     screenShareAskBtn.addEventListener("click", () => {
@@ -1328,7 +1416,7 @@
 
   // ---- AUDIO STOP & CLEANUP ----
   function stopSpeaking() {
-    isSpeakingAudio = false;
+    isSpeakingAudio = false; window.__omniSpeaking = false;
     if (activeTtsAbort) { try { activeTtsAbort.abort(); } catch (_) {} activeTtsAbort = null; }
     if (activeAudioSource) { try { activeAudioSource.onended = null; activeAudioSource.stop(); activeAudioSource.disconnect(); } catch (_) {} activeAudioSource = null; }
     if (activeHtmlAudio) { try { activeHtmlAudio.pause(); activeHtmlAudio.currentTime = 0; activeHtmlAudio.src = ""; } catch (_) {} activeHtmlAudio = null; }
@@ -1360,14 +1448,14 @@
     playedAudioIds.add(audioId);
     if (playedAudioIds.size > 40) { const first = playedAudioIds.values().next().value; playedAudioIds.delete(first); }
 
-    stopSpeaking(); isSpeakingAudio = true; speakingStartedAt = performance.now(); pauseListeningForSystem();
+    stopSpeaking(); isSpeakingAudio = true; window.__omniSpeaking = true; speakingStartedAt = performance.now(); pauseListeningForSystem();
     const url = `/api/audio/${encodeURIComponent(audioId)}?token=${encodeURIComponent(token)}`;
     const controller = new AbortController(); activeTtsAbort = controller;
 
     const finish = () => {
       clearTimeout(showTimer); showOnce();
       if (activeAudioSource) { try { activeAudioSource.stop(); } catch (_) {} activeAudioSource = null; }
-      isSpeakingAudio = false;
+      isSpeakingAudio = false; window.__omniSpeaking = false;
       if (!isListening && !isBusy) { pill.className = "pill WAKE"; pillText.textContent = "Standby"; }
       scheduleMicRestart(200);
     };
@@ -1411,7 +1499,7 @@
   async function previewGoogleAiStudioVoice(rawText, modelToUse, voiceToUse) {
     const text = cleanTextForSpeech(rawText);
     if (!text) return;
-    stopSpeaking(); isSpeakingAudio = true; speakingStartedAt = performance.now(); pauseListeningForSystem();
+    stopSpeaking(); isSpeakingAudio = true; window.__omniSpeaking = true; speakingStartedAt = performance.now(); pauseListeningForSystem();
     const voiceMeta = allVoices.find((v) => v.name === voiceToUse);
     const styleHint = voiceMeta ? `warm, natural, human, ${voiceMeta.style}` : "warm, natural, human, clear";
     const controller = new AbortController(); activeTtsAbort = controller;
@@ -1433,11 +1521,11 @@
         const src = c.createBufferSource(); src.buffer = decoded; connectLipSyncAnalyser(c, src);
         activeAudioSource = src; JarvisSfx.playVoiceComm();
         if (voiceStatus) { voiceStatus.style.color = "var(--ok)"; voiceStatus.textContent = `চলছে: ${voiceToUse}`; }
-        src.onended = () => { isSpeakingAudio = false; activeAudioSource = null; if (voiceStatus) { voiceStatus.style.color = "var(--p)"; voiceStatus.textContent = "প্রিভিউ শেষ — SAVE VOICE চাপুন।"; } };
+        src.onended = () => { isSpeakingAudio = false; window.__omniSpeaking = false; activeAudioSource = null; if (voiceStatus) { voiceStatus.style.color = "var(--p)"; voiceStatus.textContent = "প্রিভিউ শেষ — SAVE VOICE চাপুন।"; } };
         src.start(0);
       }
     } catch (_) {
-      isSpeakingAudio = false;
+      isSpeakingAudio = false; window.__omniSpeaking = false;
       if (voiceStatus) { voiceStatus.style.color = "var(--bad)"; voiceStatus.textContent = "প্রিভিউ পাওয়া যায়নি — অন্য একটি TTS মডেল বেছে নিন (API key/কোটা দেখুন)।"; }
     } finally { if (activeTtsAbort === controller) activeTtsAbort = null; }
   }
@@ -1914,6 +2002,287 @@
     renderQueue(queue);
   }
 
+  // ---- OMNI ARCHITECTURE (Phase 5): 9-agent nodes, travel lights, meeting ----
+  const ARCH_NODES = [
+    { id: "PLANNER", name: "Planner", icon: "🧭", duty: "আদেশ বুঝে ধাপে ধাপে Plan বানানো", x: 50, y: 9 },
+    { id: "TASK_DIVIDER", name: "Task Divider", icon: "🔀", duty: "Plan ভাগ করে Worker ঠিক করা", x: 81, y: 17 },
+    { id: "BROWSER_WORKER", name: "Browser Worker", icon: "🌐", duty: "Browser-এ খোঁজা ও ওয়েব কাজ", x: 90, y: 44 },
+    { id: "FILE_WORKER", name: "File Worker", icon: "📁", duty: "File পড়া, লেখা, সাজানো", x: 82, y: 73 },
+    { id: "CODE_WORKER", name: "Code Worker", icon: "💻", duty: "Code লেখা ও ভুল ঠিক", x: 63, y: 89 },
+    { id: "APP_WORKER", name: "App Worker", icon: "🖱️", duty: "App খোলা ও Mouse/Keyboard চালানো", x: 37, y: 89 },
+    { id: "VOICE_WORKER", name: "Voice Worker", icon: "🎙️", duty: "কথা বলা ও শোনা", x: 18, y: 73 },
+    { id: "CHECKER", name: "Checker", icon: "🔍", duty: "Screen ও Result যাচাই করা", x: 10, y: 44 },
+    { id: "MEMORY_AGENT", name: "Memory", icon: "🧠", duty: "সব মনে রাখা (Task Memory)", x: 19, y: 17 },
+  ];
+  const ARCH_MEET = { x: 50, y: 48 };
+  const archStageEl = document.getElementById("archStage");
+  const archWiresEl = document.getElementById("archWires");
+  const archBubbleEl = document.getElementById("archBubble");
+  const meetingSpotEl = document.getElementById("meetingSpot");
+  const archNodeEls = {};
+  let archBuilt = false;
+  let archLastWorker = null;
+  let archPrevSteps = {};
+  let archLastBpKey = null;
+  let archBubbleTimer = null;
+  let checkerHadFail = false;
+
+  function archPos(id) {
+    if (id === "MEETING") return ARCH_MEET;
+    const n = ARCH_NODES.find((a) => a.id === id);
+    return n ? { x: n.x, y: n.y } : null;
+  }
+
+  function buildArch() {
+    if (!archStageEl || archBuilt) return;
+    archBuilt = true;
+    const W = 800, H = 560;
+    const px = (pt) => [(pt.x / 100 * W).toFixed(1), (pt.y / 100 * H).toFixed(1)];
+    const wirePairs = [
+      ["PLANNER", "TASK_DIVIDER"], ["TASK_DIVIDER", "BROWSER_WORKER"], ["TASK_DIVIDER", "FILE_WORKER"],
+      ["TASK_DIVIDER", "CODE_WORKER"], ["TASK_DIVIDER", "APP_WORKER"], ["TASK_DIVIDER", "VOICE_WORKER"],
+      ["BROWSER_WORKER", "CHECKER"], ["FILE_WORKER", "CHECKER"], ["CODE_WORKER", "CHECKER"],
+      ["APP_WORKER", "CHECKER"], ["VOICE_WORKER", "CHECKER"], ["CHECKER", "MEMORY_AGENT"],
+      ["PLANNER", "MEMORY_AGENT"],
+    ];
+    let svg = "";
+    wirePairs.forEach(([a, b]) => {
+      const pa = px(archPos(a)), pb = px(archPos(b));
+      svg += `<line class="arch-wire" x1="${pa[0]}" y1="${pa[1]}" x2="${pb[0]}" y2="${pb[1]}"/>`;
+    });
+    const pm = px(ARCH_MEET);
+    ARCH_NODES.forEach((n) => {
+      const pn = px(n);
+      svg += `<line class="arch-wire meet" x1="${pn[0]}" y1="${pn[1]}" x2="${pm[0]}" y2="${pm[1]}"/>`;
+    });
+    if (archWiresEl) archWiresEl.innerHTML = svg;
+    ARCH_NODES.forEach((n, i) => {
+      const el = document.createElement("div");
+      el.className = "arch-node";
+      el.id = "archNode-" + n.id;
+      el.style.left = n.x + "%";
+      el.style.top = n.y + "%";
+      el.style.animationDelay = (i * 70) + "ms";
+      el.innerHTML = `<div class="node-orb">${n.icon}</div><div class="node-name">${n.name}</div><div class="node-task"></div>`;
+      el.addEventListener("click", () => {
+        const taskEl = el.querySelector(".node-task");
+        const taskTxt = taskEl ? taskEl.textContent : "";
+        archShowBubble(`<b>${n.name}</b> — ${n.duty}${taskTxt ? `<br>${escapeHtml(taskTxt)}` : ""}`, 5000);
+        JarvisSfx.playClickBlip();
+      });
+      archStageEl.appendChild(el);
+      archNodeEls[n.id] = el;
+    });
+  }
+
+  function archSetNode(id, status, task) {
+    const el = archNodeEls[id];
+    if (!el) return;
+    const s = String(status || "").toUpperCase();
+    el.classList.toggle("is-active", ["RUNNING", "PLANNING", "THINKING", "ACTING", "SCANNING", "ACTIVE"].includes(s));
+    el.classList.toggle("is-done", s === "DONE" || s === "STANDBY");
+    el.classList.toggle("is-failed", s === "FAILED");
+    el.classList.toggle("is-speaking", id === "VOICE_WORKER" && s === "RUNNING");
+    if (task !== undefined) {
+      const taskEl = el.querySelector(".node-task");
+      if (taskEl) taskEl.textContent = task || "";
+    }
+  }
+
+  function archShowBubble(html, holdMs) {
+    if (!archBubbleEl) return;
+    archBubbleEl.innerHTML = html;
+    archBubbleEl.hidden = false;
+    if (archBubbleTimer) clearTimeout(archBubbleTimer);
+    if (holdMs === undefined || holdMs > 0) archBubbleTimer = setTimeout(() => { archBubbleEl.hidden = true; }, holdMs === undefined ? 4200 : holdMs);
+  }
+
+  function travelLight(fromId, toId, kind) {
+    // kind: "go" (cyan outbound) | "return" (green) | "alert" (red)
+    const ov = document.getElementById("archOverlay");
+    if (!archStageEl || !ov || ov.hidden) return;
+    const a = archPos(fromId), b = archPos(toId);
+    if (!a || !b) return;
+    try { JarvisSfx.playTravelWhoosh(kind === "return"); } catch (_) {}
+    const dot = document.createElement("div");
+    dot.className = "travel-dot" + (kind === "return" ? " return" : kind === "alert" ? " alert" : "");
+    archStageEl.appendChild(dot);
+    const mx = (a.x + b.x) / 2 - (b.y - a.y) * 0.08;
+    const my = (a.y + b.y) / 2 + (b.x - a.x) * 0.08;
+    const dur = cinemaOn() ? 850 : 60;
+    const t0 = performance.now();
+    const stepFn = (now) => {
+      const tt = Math.min(1, (now - t0) / dur);
+      const u = 1 - tt;
+      dot.style.left = (u * u * a.x + 2 * u * tt * mx + tt * tt * b.x) + "%";
+      dot.style.top = (u * u * a.y + 2 * u * tt * my + tt * tt * b.y) + "%";
+      if (tt < 1) requestAnimationFrame(stepFn);
+      else {
+        dot.remove();
+        archSetNode(toId, kind === "alert" ? "FAILED" : "DONE");
+      }
+    };
+    requestAnimationFrame(stepFn);
+  }
+
+  function gatherMeeting(questionText) {
+    if (meetingSpotEl) meetingSpotEl.classList.add("gathering");
+    ARCH_NODES.forEach((n, i) => {
+      setTimeout(() => travelLight(n.id, "MEETING", "go"), i * 110);
+    });
+    if (questionText) archShowBubble(`<b>Planner</b>: ${escapeHtml(String(questionText).slice(0, 160))}`, 0);
+    try { JarvisSfx.playMeetingChime(); } catch (_) {}
+  }
+
+  function clearMeeting() {
+    if (meetingSpotEl) meetingSpotEl.classList.remove("gathering");
+    if (archBubbleEl) archBubbleEl.hidden = true;
+  }
+
+  function openArch() {
+    buildArch();
+    const ov = document.getElementById("archOverlay");
+    if (ov) ov.hidden = false;
+    try { loadState(); } catch (_) {}
+  }
+
+  function archOnAgentActivity(d) {
+    if (!d || !d.role) return;
+    archSetNode(d.role, d.status, d.task);
+    const role = d.role, st = String(d.status || "").toUpperCase();
+    if (st === "RUNNING" || st === "PLANNING") {
+      if (role === "TASK_DIVIDER") travelLight("PLANNER", "TASK_DIVIDER", "go");
+      else if (role.endsWith("_WORKER") && role !== "VOICE_WORKER") { travelLight("TASK_DIVIDER", role, "go"); archLastWorker = role; }
+      else if (role === "CHECKER" && archLastWorker) travelLight(archLastWorker, "CHECKER", "go");
+    } else if (st === "FAILED") {
+      if (role === "CHECKER") {
+        checkerHadFail = true;
+        try { JarvisSfx.playCheckerFail(); } catch (_) {}
+        if (archLastWorker) {
+          travelLight("CHECKER", archLastWorker, "alert");
+          archShowBubble(`<b>Checker</b>: ${escapeHtml(d.task || "ভুল ধরা পড়লো — আবার ঠিক করে চেষ্টা করছি")}`, 4500);
+        }
+      } else if (role.endsWith("_WORKER")) {
+        archLastWorker = role;
+        setTimeout(() => travelLight(role, "CHECKER", "alert"), 350);
+      }
+    } else if (st === "DONE") {
+      if (role === "CHECKER") {
+        if (checkerHadFail) {
+          checkerHadFail = false;
+          try { JarvisSfx.playFixSweep(); } catch (_) {}
+          if (archLastWorker) travelLight("CHECKER", archLastWorker, "return");
+        } else {
+          try { JarvisSfx.playCheckerOk(); } catch (_) {}
+        }
+      } else if (role === "MEMORY_AGENT") {
+        try { JarvisSfx.playMemorySave(); } catch (_) {}
+        travelLight("CHECKER", "MEMORY_AGENT", "return");
+      } else if (role.endsWith("_WORKER") && role !== "VOICE_WORKER") {
+        travelLight(role, "TASK_DIVIDER", "return");
+      }
+    }
+  }
+
+  function archOnBlueprint(bp) {
+    if (!bp || !bp.goal) return;
+    const steps = bp.steps || [];
+    const key = bp.goal + "|" + steps.length;
+    if (archLastBpKey !== key) {
+      archLastBpKey = key;
+      archShowBubble(`<b>Planner</b>: নকশা তৈরি — ${escapeHtml(String(bp.goal).slice(0, 90))}`, 5000);
+      try { JarvisSfx.playSplitClicks(); } catch (_) {}
+      steps.slice(0, 6).forEach((s, i) => setTimeout(() => { try { JarvisSfx.playPlanBeep(i); } catch (_) {} }, i * 160));
+    }
+    steps.forEach((s, i) => {
+      const prev = archPrevSteps[i];
+      if (s.worker) {
+        if (s.status === "active" || s.status === "running") {
+          if (prev !== "active" && prev !== "running") {
+            travelLight("TASK_DIVIDER", s.worker, "go");
+            archLastWorker = s.worker;
+            archShowBubble(`<b>${escapeHtml(s.worker_label || s.worker)}</b>: ${escapeHtml(String(s.task || "").slice(0, 110))}`, 4000);
+          }
+          archSetNode(s.worker, "RUNNING", s.task);
+        } else if (s.status === "failed" && prev !== "failed") {
+          archSetNode(s.worker, "FAILED", s.report || s.task);
+          travelLight(s.worker, "CHECKER", "alert");
+          archLastWorker = s.worker;
+        } else if (s.status === "done" && prev !== "done") {
+          archSetNode(s.worker, "DONE", s.report || s.task);
+        }
+      }
+      archPrevSteps[i] = s.status;
+    });
+  }
+
+  function archApplySnapshot(snap) {
+    if (!snap) return;
+    const act = snap.agent_activity || {};
+    Object.keys(act).forEach((role) => archSetNode(role, act[role].status, act[role].task));
+    const bp = snap.blueprint;
+    if (bp && bp.steps) {
+      bp.steps.forEach((s) => {
+        if (!s.worker) return;
+        const st = (s.status === "active" || s.status === "running") ? "RUNNING" : s.status === "done" ? "DONE" : s.status === "failed" ? "FAILED" : "STANDBY";
+        if (!act[s.worker]) archSetNode(s.worker, st, s.report || s.task);
+      });
+    }
+    if (snap.ask_pending && snap.ask_pending.question && meetingSpotEl) {
+      meetingSpotEl.classList.add("gathering");
+      archShowBubble(`<b>Planner</b>: ${escapeHtml(String(snap.ask_pending.question).slice(0, 160))}`, 0);
+    }
+  }
+
+  const archCloseBtn = document.getElementById("archCloseBtn");
+  if (archCloseBtn) archCloseBtn.addEventListener("click", () => {
+    const ov = document.getElementById("archOverlay");
+    if (ov) ov.hidden = true;
+    clearMeeting();
+  });
+  const archListBtn = document.getElementById("archListBtn");
+  if (archListBtn) archListBtn.addEventListener("click", () => { if (blueprintOverlay) blueprintOverlay.hidden = false; });
+
+  // ---- Cinema + SFX settings (Phase 5) ----
+  function cinemaOn() {
+    try { return localStorage.getItem("omni_cinema_anim") !== "off"; } catch (_) { return true; }
+  }
+  function applyCinema() {
+    document.body.classList.toggle("no-cinema", !cinemaOn());
+    const sel = document.getElementById("cinemaAnimToggle");
+    if (sel) sel.value = cinemaOn() ? "on" : "off";
+    if (cinemaOn() && phoneEl) {
+      phoneEl.classList.remove("cinema-intro");
+      void phoneEl.offsetWidth;
+      phoneEl.classList.add("cinema-intro");
+    }
+  }
+  const cinemaSel = document.getElementById("cinemaAnimToggle");
+  if (cinemaSel) cinemaSel.addEventListener("change", () => {
+    try { localStorage.setItem("omni_cinema_anim", cinemaSel.value); } catch (_) {}
+    applyCinema();
+    showToast(cinemaSel.value === "on" ? "🎬 Cinema animation চালু।" : "🎬 Cinema animation বন্ধ (weak PC mode)।");
+  });
+  const sfxRange = document.getElementById("sfxVolumeRange");
+  const sfxLabel = document.getElementById("sfxVolumeLabel");
+  let sfxVolInit = 70;
+  try {
+    const sv = Number(localStorage.getItem("omni_sfx_volume"));
+    if (!Number.isNaN(sv) && sv >= 0 && sv <= 100) sfxVolInit = sv;
+  } catch (_) {}
+  JarvisSfx.setSfxVolume(sfxVolInit / 100);
+  if (sfxRange) {
+    sfxRange.value = String(sfxVolInit);
+    if (sfxLabel) sfxLabel.textContent = sfxVolInit + "%";
+    sfxRange.addEventListener("input", () => {
+      const v = Number(sfxRange.value) || 0;
+      if (sfxLabel) sfxLabel.textContent = v + "%";
+      JarvisSfx.setSfxVolume(v / 100);
+      try { localStorage.setItem("omni_sfx_volume", String(v)); } catch (_) {}
+    });
+  }
+  applyCinema();
+
   function renderQueue(queue) {
     const items = Array.isArray(queue) ? queue : [];
     const label = items.length ? `⏳ কিউতে বাকি: ${items.join(" • ")}` : "";
@@ -1941,7 +2310,7 @@
     if (input) input.placeholder = "OMNI-কে উত্তর দিন, Sir…";
   }
 
-  if (cardSquad) cardSquad.addEventListener("click", () => { JarvisSfx.playClickBlip(); if (blueprintOverlay) blueprintOverlay.hidden = false; });
+  if (cardSquad) cardSquad.addEventListener("click", () => { JarvisSfx.playClickBlip(); openArch(); });
   const blueprintCloseBtn = document.getElementById("blueprintCloseBtn");
   const blueprintCloseBtn2 = document.getElementById("blueprintCloseBtn2");
   if (blueprintCloseBtn) blueprintCloseBtn.addEventListener("click", () => { JarvisSfx.playClickBlip(); blueprintOverlay.hidden = true; });
@@ -1952,12 +2321,14 @@
     const tag = String(entry.tag || "").toUpperCase();
     const txt = String(entry.text || "").toUpperCase();
     if (tag === "PLAN") {
-      if (txt.startsWith("OPEN_APP") || txt.startsWith("OPEN_URL") || txt.startsWith("SEARCH_WEB") || txt.startsWith("FOCUS_WINDOW")) JarvisSfx.playPortalOpen();
-      else if (txt.startsWith("CLICK")) JarvisSfx.playClickBlip();
-      else if (txt.startsWith("TYPE")) JarvisSfx.playTypeChime();
+      if (txt.startsWith("SEARCH_WEB")) { JarvisSfx.playPortalOpen(); JarvisSfx.playBrowserSearch(); }
+      else if (txt.startsWith("OPEN_APP") || txt.startsWith("OPEN_URL") || txt.startsWith("FOCUS_WINDOW")) JarvisSfx.playPortalOpen();
+      else if (txt.startsWith("CLICK")) { JarvisSfx.playClickBlip(); JarvisSfx.playMouseClick(); }
+      else if (txt.startsWith("TYPE")) JarvisSfx.playTypeTok();
       else if (txt.startsWith("SCROLL")) JarvisSfx.playScrollGlide();
       else if (txt.startsWith("DONE")) JarvisSfx.playUplinkConfirm();
     } else if (tag === "REMOTE") { JarvisSfx.playUplinkConfirm(); }
+    else if (tag === "DO" && txt.includes("Wrote")) JarvisSfx.playMemorySave();
   }
 
   function appendLog(entry, playSound = false) {
@@ -1988,7 +2359,7 @@
           if (d.model) currentTtsModel = d.model;
           if (d.voice) { currentTtsVoice = d.voice; if (voiceBadge) voiceBadge.textContent = `🎙️ ${currentTtsVoice}`; }
         } else if (ev === "busy") {
-          isBusy = Boolean(d.busy); stopBtn.hidden = !isBusy; sendBtn.hidden = false; // send stays visible: mid-task steering goes through it too
+          const _wasBusy = isBusy; isBusy = Boolean(d.busy); if (_wasBusy && !isBusy) { try { JarvisSfx.playDoneMelody(); } catch (_) {} travelLight("CHECKER", "MEMORY_AGENT", "return"); } stopBtn.hidden = !isBusy; sendBtn.hidden = false; // send stays visible: mid-task steering goes through it too
           // While busy the mic STAYS on (unless OMNI is speaking) so Sir can
           // steer mid-task by voice; when idle, resume listening as before.
           if (isBusy) { if (!isSpeakingAudio && continuousMicMode) scheduleMicRestart(250); }
@@ -2014,7 +2385,7 @@
           } else { appendChat(d.role, d.text, d.t); }
         } else if (ev === "log") { appendLog(d, true); }
         else if (ev === "squad") { renderSquad(d.squad); }
-        else if (ev === "blueprint") { renderBlueprint(d.blueprint, d.queue); }
+        else if (ev === "blueprint") { renderBlueprint(d.blueprint, d.queue); archOnBlueprint(d.blueprint); }
         else if (ev === "queue") { renderQueue(d.queue); }
         else if (ev === "live") { renderLive(d); }
         else if (ev === "steer") {
@@ -2022,10 +2393,11 @@
           if (msg) { showToast(msg); transcriptOmni.textContent = msg; }
           if (floatLive && d.text) floatLive.textContent = "▶ " + d.text;
         }
-        else if (ev === "ask_user") { showAskUser(d); }
-        else if (ev === "ask_done") { if (input) input.placeholder = "Command OMNI PC (মুখে বলুন বা লিখুন)..."; }
+        else if (ev === "ask_user") { showAskUser(d); gatherMeeting(d.question); }
+        else if (ev === "ask_done") { if (input) input.placeholder = "Command OMNI PC (মুখে বলুন বা লিখুন)..."; clearMeeting(); }
         else if (ev === "approval") { showApproval(d); }
         else if (ev === "approval_done") { approveOverlay.hidden = true; if (!isBusy && !isSpeakingAudio) scheduleMicRestart(200); }
+        else if (ev === "agent_activity") { archOnAgentActivity(d); }
         else if (ev === "need_key") { if (!isRemote) openSettingModal(); }
       } catch (_) {}
     };
@@ -2057,6 +2429,7 @@
       if (newBusy !== isBusy) { isBusy = newBusy; stopBtn.hidden = !isBusy; sendBtn.hidden = false; }
       if (snap.squad) renderSquad(snap.squad);
       if (snap.blueprint) renderBlueprint(snap.blueprint, snap.work_queue);
+      try { archApplySnapshot(snap); } catch (_) {}
       if (snap.live_activity) renderLive(snap.live_activity);
       if (Array.isArray(snap.chat)) {
         snap.chat.forEach((c) => {
@@ -2087,6 +2460,7 @@
       stopBtn.hidden = !isBusy; sendBtn.hidden = false; // send stays visible: mid-task steering goes through it too
       renderModes(snap.modes, snap.mode); renderSquad(snap.squad);
       if (snap.blueprint) renderBlueprint(snap.blueprint, snap.work_queue);
+      try { archApplySnapshot(snap); } catch (_) {}
       if (snap.live_activity) renderLive(snap.live_activity);
       if (snap.ask_pending && snap.ask_pending.question) showAskUser(snap.ask_pending);
 
@@ -2121,7 +2495,7 @@
       await pairWithPin(pairPin);
     }
     const ok = await loadState();
-    if (ok) { await fetchVoicesCatalog(); connectStream(); }
+    if (ok) { await fetchVoicesCatalog(); connectStream(); setTimeout(() => { try { JarvisSfx.playStartupHumm(); } catch (_) {} }, 350); }
     pollTelemetry();
     setInterval(pollTelemetry, 3500);
     setInterval(() => { if (token && (isRemote || isBusy)) syncStateIncremental(); }, 1500);

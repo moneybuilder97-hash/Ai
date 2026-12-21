@@ -540,6 +540,36 @@ class TestCheckerMemory(Base):
         self.assertTrue(any("MEMORY LESSONS" in h for h in stub.seen_history[0]))
 
 
+class TestPhase5Ui(unittest.TestCase):
+    """Phase 5: architecture view markup, cinema/SFX styles, synth sounds."""
+
+    def _read(self, rel):
+        import pathlib as _pl
+        return (_pl.Path(__file__).resolve().parent.parent / "omni_pc" / "web" / rel).read_text(encoding="utf-8")
+
+    def test_architecture_view_markup(self):
+        html = self._read("index.html")
+        for marker in ("archOverlay", "archStage", "archWires", "meetingSpot", "archBubble",
+                       "archCloseBtn", "archListBtn", "cinemaAnimToggle", "sfxVolumeRange"):
+            self.assertIn(marker, html)
+        self.assertRegex(html, r"/app\.js\?v=\d+_\d+")
+
+    def test_arch_styles_and_cinema(self):
+        css = self._read("style.css")
+        for marker in (".arch-node", ".meeting-spot", ".travel-dot", ".arch-bubble", "cinemaZoom", "no-cinema"):
+            self.assertIn(marker, css)
+
+    def test_sfx_synth_and_hooks(self):
+        js = self._read("app.js")
+        for marker in ("playStartupHumm", "playScanSweep", "playPlanBeep", "playMeetingChime",
+                       "playTravelWhoosh", "playSplitClicks", "playTypeTok", "playMouseClick",
+                       "playBrowserSearch", "playMemorySave", "playCheckerOk", "playCheckerFail",
+                       "playFixSweep", "playNewsBoom", "playDoneMelody", "setSfxVolume",
+                       "travelLight", "gatherMeeting", "archOnAgentActivity", "archOnBlueprint",
+                       "__omniSpeaking", "omni_cinema_anim", "omni_sfx_volume"):
+            self.assertIn(marker, js)
+
+
 class TestPromptsAndSpeed(Base):
     def test_never_refuse_rule_in_both_modes(self):
         for mode, only_marker, other_marker in (

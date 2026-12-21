@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#040A0C">
 <title>OMNI PC — Autonomous Desktop Agent</title>
-<link rel="stylesheet" href="/style.css?v=20261221_8">
+<link rel="stylesheet" href="/style.css?v=20261221_9">
 </head>
 <body>
 <div id="phone">
@@ -252,6 +252,24 @@
   </div>
 
   <!-- MODAL: AGENT BLUEPRINT (নকশা) -->
+  <div class="overlay arch-overlay" id="archOverlay" hidden>
+    <div class="arch-wrap">
+      <div class="modal-head">
+        <h3>OMNI ARCHITECTURE • মাল্টি-এজেন্ট নকশা</h3>
+        <div class="row">
+          <button class="btn ghost small-btn" id="archListBtn" type="button">📋 নকশা তালিকা</button>
+          <button class="btn ghost small-btn" id="archCloseBtn" type="button">✕ CLOSE</button>
+        </div>
+      </div>
+      <div class="arch-stage" id="archStage">
+        <svg class="arch-wires" id="archWires" viewBox="0 0 800 560" preserveAspectRatio="none" aria-hidden="true"></svg>
+        <div class="meeting-spot" id="meetingSpot"><span>MEETING</span></div>
+        <div class="arch-bubble" id="archBubble" hidden></div>
+      </div>
+      <div class="arch-hint" id="archHint">Agent Mode-এ কাজ চললে কোন Agent কোথায় যাচ্ছে, কাকে কাজ দিচ্ছে, Meeting-এ কে কী বলছে — এখানে লাইভ দেখা যাবে। Node-এ tap করলে তার কাজের কথা bubble-এ দেখাবে।</div>
+    </div>
+  </div>
+
   <div class="overlay" id="blueprintOverlay" hidden>
     <div class="modal wide-modal">
       <div class="modal-head">
@@ -361,7 +379,24 @@
         </div>
       </div>
 
-      <div class="row" style="margin-top: 16px;">
+              <div style="margin-top:14px;border-top:1px solid var(--line);padding-top:12px">
+          <div class="label" style="margin-bottom:8px">🎬 CINEMA ANIMATION &amp; 🔊 SFX SOUND</div>
+          <div class="url-row" style="margin-bottom:8px;align-items:center">
+            <span class="label dim">Cinema Animation</span>
+            <select id="cinemaAnimToggle" class="select-box" style="max-width:170px">
+              <option value="on">ON (cinematic)</option>
+              <option value="off">OFF (weak PC)</option>
+            </select>
+          </div>
+          <div class="url-row" style="align-items:center">
+            <span class="label dim">SFX Volume</span>
+            <input id="sfxVolumeRange" type="range" min="0" max="100" value="70" style="flex:1">
+            <span id="sfxVolumeLabel" class="label dim">70%</span>
+          </div>
+          <div class="remote-meta">Cinema বন্ধ করলে zoom ও ভ্রমণ animation বন্ধ হবে (দুর্বল PC-র জন্য ভালো)। SFX volume 0 = silent। Omni কথা বলার সময় SFX আস্তে হয়ে যাবে।</div>
+        </div>
+
+<div class="row" style="margin-top: 16px;">
         <button class="btn" id="settingCloseBtn" type="button">CLOSE</button>
       </div>
     </div>
@@ -406,6 +441,6 @@
 </div>
 
 <script>window.__OMNI_TOKEN__ = "__OMNI_TOKEN__";</script>
-<script src="/app.js?v=20261221_8"></script>
+<script src="/app.js?v=20261221_9"></script>
 </body>
 </html>
