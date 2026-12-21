@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import http.client
+import os
 import json
 import re
 import threading
@@ -11,6 +12,7 @@ import uuid
 from collections import deque
 
 from . import agents
+from . import task_memory
 from . import apps as appmod
 from . import config
 from .control import PCController, is_dangerous
@@ -494,6 +496,14 @@ def classify_steer(text: str) -> str:
     return "replace"
 
 
+def _answer_is_no(text: str) -> bool:
+    """Checker give-up answers: Sir said stop/no (Bangla or English)."""
+    t = f" {str(text or '').lower().strip()} "
+    if any(w in t for w in ("থাম", "বন্ধ", "বাদ দাও", "করো না", "না কর", "stop", "cancel", "abort")):
+        return True
+    return any(w in t for w in _NO_WORDS if len(w) > 2)
+
+
 def looks_like_plain_question(goal: str) -> bool:
     """True for pure knowledge questions — answered without a slow screenshot round-trip."""
     text = (goal or "").strip()
@@ -881,8 +891,21 @@ class Orchestrator:
             STATE.log("BLUEPRINT", " | ".join(
                 f"{s.get('worker_label') or s['agent']}: {s['task']}" for s in blueprint["steps"]))
         history: list[str] = []
+        try:
+            _lessons = task_memory.MEMORY.lessons_for(goal, 2)
+            if _lessons:
+                _lesson_text = " | ".join(
+                    f"{l.get('error', '')} -> fix: {l.get('fix', '')}" for l in _lessons if l.get("error"))
+                if _lesson_text:
+                    history.append("MEMORY LESSONS from past tasks (avoid repeating these mistakes): " + _lesson_text)
+        except Exception:
+            pass
         recent: list[tuple[str, int]] = []
         sends_done = 0
+        pending_check: dict | None = None
+        consec_fails = 0
+        failed_sigs: dict[str, str] = {}
+        task_error = ""
         prev_kind = ""
         final_reply = ""
         try:
@@ -911,6 +934,51 @@ class Orchestrator:
                 use_image = not (step == 1 and looks_like_plain_question(goal))
                 obs = self.pc.observe(with_image=use_image, max_w=cap_w)
 
+                # CHECKER AGENT: verify the PREVIOUS step against this fresh
+                # screen/result before deciding the next action. Failures are
+                # fed back into history for a differently-aimed retry; after
+                # 3 failed attempts Sir is asked (never silently loop forever).
+                if pending_check is not None:
+                    _chk = pending_check
+                    pending_check = None
+                    _file_ok = None
+                    if str(_chk["action"].get("action") or "").upper() == "FILE_WRITE":
+                        _file_ok = os.path.exists(os.path.expanduser(str(_chk["action"].get("path") or "")))
+                    _ok, _reason = agents.check_step(_chk["action"], _chk["outcome"], obs, _file_ok)
+                    _csig = _chk["sig"]
+                    if _ok is False:
+                        consec_fails += 1
+                        _n = consec_fails
+                        failed_sigs[_csig] = _reason
+                        STATE.set_agent_activity("CHECKER", "FAILED", _reason[:60])
+                        STATE.log("CHECKER", f"step {_chk['step']} FAILED ({_n}/3): {_reason}")
+                        self._set_blueprint_step(blueprint, _chk["step"] - 1, "failed")
+                        history.append(f"CHECKER FAILED step {_chk['step']}: {_reason}. Attempt {_n} of 3 — fix the approach and retry differently.")
+                        try:
+                            task_memory.MEMORY.record_lesson(goal, _reason, "")
+                        except Exception:
+                            pass
+                        if _n >= 3:
+                            _ans = None
+                            try:
+                                _ans = self._ask_question(f"Mubarak Sir, '{goal[:40]}' কাজটা ৩ বার চেষ্টা করেও ঠিক হলো না ({_reason})। আবার চেষ্টা করবো, নাকি থামবো?")
+                            except Exception:
+                                _ans = None
+                            if _ans is None or _answer_is_no(_ans):
+                                task_error = f"checker failed x3: {_reason}"[:160]
+                                final_reply = "Mubarak Sir, কাজটা ৩ বার চেষ্টা করেও ঠিকমতো করতে পারলাম না — থামিয়ে দিলাম। পরে আবার বললে নতুন করে শুরু করবো।"
+                                break
+                            history.append(f"SIR ANSWERED CHECKER: {_ans}")
+                    else:
+                        consec_fails = 0
+                        STATE.set_agent_activity("CHECKER", "DONE", (_reason or "verified")[:60])
+                        if _csig in failed_sigs:
+                            _old_reason = failed_sigs.pop(_csig)
+                            try:
+                                task_memory.MEMORY.record_lesson(goal, _old_reason, f"fixed on retry: {_csig}")
+                            except Exception:
+                                pass
+
                 try:
                     act = self.client.decide(
                         goal=goal,
@@ -923,12 +991,15 @@ class Orchestrator:
                     )
                 except RuntimeError as e:
                     if str(e) == "NO_KEY":
+                        task_error = "NO_KEY"
                         final_reply = "Mubarak Sir, আগে Gemini API key-টি একবার সেট করে নিন।"
                         STATE.publish("need_key", {})
                     elif is_key_error(e):
+                        task_error = "API key 401"
                         final_reply = "Mubarak Sir, API key-টি সঠিক নয় বা কাজ করছে না (401)। Settings (🔑) খুলে নতুন Gemini API key paste করে ACTIVATE চাপুন — OMNI নিজেই Google দিয়ে যাচাই করে connect করে নেবে।"
                         STATE.publish("need_key", {})
                     else:
+                        task_error = str(e)[:160]
                         final_reply = f"দুঃখিত Mubarak Sir, AI-র সাথে যোগাযোগে সমস্যা হচ্ছে: {e}"
                     STATE.log("ERROR", str(e))
                     break
@@ -966,7 +1037,12 @@ class Orchestrator:
                     break
                 repeat_limit = 6 if plural_or_count_cues(goal) else 2
                 if sum(1 for s, _ in recent if s == sig) >= repeat_limit:
-                    final_reply = "হয়ে গেছে Mubarak Sir, কাজটি করে দিয়েছি!"
+                    if sig in failed_sigs:
+                        # Checker already failed this exact step: honest stop, never claim success.
+                        task_error = f"checker failed: {failed_sigs[sig]}"[:160]
+                        final_reply = "Mubarak Sir, কাজটা বারবার চেষ্টা করেও ঠিকমতো হলো না — থামিয়ে দিলাম।"
+                    else:
+                        final_reply = "হয়ে গেছে Mubarak Sir, কাজটি করে দিয়েছি!"
                     break
                 # Exact-count guard: one instruction => send exactly once.
                 # Plural/count cues in the same instruction raise the cap.
@@ -1010,6 +1086,7 @@ class Orchestrator:
                     pass
                 if _bp_step and step - 1 < len(_bp_steps):
                     _bp_step["report"] = f"{_bp_worker}: {str(outcome)[:160]}"  # Worker report: what it did + result
+                pending_check = {"step": step, "action": dict(act), "outcome": outcome, "sig": sig}
                 STATE.log("DO", outcome)
                 if is_send_action(act, prev_kind) and not str(outcome).startswith("FAILED"):
                     sends_done += 1
@@ -1064,6 +1141,12 @@ class Orchestrator:
                 return ""
             self.convo.append(f"User: {goal}")
             self.convo.append(f"OMNI: {final_reply}")
+            try:
+                _tstatus = "failed" if task_error else ("stopped" if self._cancel.is_set() else "done")
+                task_memory.MEMORY.record_task(goal, mode, _tstatus, final_reply, task_error)
+                STATE.set_agent_activity("MEMORY_AGENT", "DONE", "task saved to memory")
+            except Exception:
+                pass
             self._finish(final_reply or "হয়ে গেছে, Mubarak Sir।")
             if has_next:
                 STATE.set_live_activity("পরের কাজ শুরু হচ্ছে…")

@@ -338,3 +338,69 @@ def make_blueprint(goal: str, mode: str, plan_steps: list[dict] | None = None) -
         "source": "planner" if plan_steps else "fallback",
         "steps": steps,
     }
+
+
+# --------------------------------------------------------------------------
+# Checker Agent: verify one executed step (pure rules, no extra API call)
+# --------------------------------------------------------------------------
+def check_step(action: dict, outcome: str, obs: dict, file_exists: bool | None = None) -> tuple[bool | None, str]:
+    """Verify a step from its outcome + the NEXT observation (already fetched
+    by the loop — zero extra model calls, so speed is unchanged).
+
+    Returns (ok, reason): True = verified, False = clearly failed,
+    None = not enough evidence (the caller treats it as a soft pass).
+    """
+    act = str((action or {}).get("action") or "").upper()
+    out = str(outcome or "")
+    if out.startswith("FAILED"):
+        return False, out[:140]
+    obs = obs or {}
+    windows = [str(w) for w in (obs.get("windows") or [])]
+    active = str(obs.get("active_window") or "")
+    hay = " | ".join(windows + ([active] if active else [])).lower()
+
+    def _tokens_of(text: str) -> list[str]:
+        cleaned = re.sub(r"\.(exe|com|org|net)$", "", str(text or "").lower())
+        cleaned = re.sub(r"[^a-z0-9 ]", " ", cleaned)
+        return [tok for tok in cleaned.split() if len(tok) >= 4]
+
+    def _visible(text: str) -> bool | None:
+        toks = _tokens_of(text)
+        if not toks or not hay:
+            return None
+        return any(tok in hay for tok in toks)
+
+    if act == "FILE_WRITE":
+        if file_exists is True:
+            return True, "file verified on disk"
+        if file_exists is False:
+            return False, "file not found after write"
+        return True, out[:80]
+    if act == "OPEN_APP":
+        m = _visible(str(action.get("name") or action.get("package_name") or ""))
+        if m is True:
+            return True, "app window visible"
+        if m is False:
+            return False, f"app window not visible: {action.get('name') or action.get('package_name')}"
+        return None, "inconclusive"
+    if act == "OPEN_URL":
+        m = _visible(str(action.get("url") or ""))
+        if m is True:
+            return True, "page window visible"
+        if m is False:
+            return False, f"page window not visible: {action.get('url')}"
+        return None, "inconclusive"
+    if act == "SEARCH_WEB":
+        m = _visible(str(action.get("query") or ""))
+        if m is True:
+            return True, "search results visible"
+        if m is False:
+            return False, f"search page not visible: {action.get('query')}"
+        return None, "inconclusive"
+    if act == "FOCUS_WINDOW":
+        toks = _tokens_of(str(action.get("title") or ""))
+        if toks and active:
+            ok = any(tok in active.lower() for tok in toks)
+            return (True, "window focused") if ok else (False, f"window not focused: {action.get('title')}")
+        return None, "inconclusive"
+    return True, "outcome ok"

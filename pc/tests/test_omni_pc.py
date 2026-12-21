@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 os.environ["OMNI_DRY_RUN"] = "1"
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from omni_pc import agent, agents, config, remote as remotemod, server  # noqa: E402
+from omni_pc import agent, agents, config, remote as remotemod, server, task_memory  # noqa: E402
 from omni_pc.agent import Orchestrator, parse_action  # noqa: E402
 from omni_pc.control import PCController, is_dangerous, _bgra_to_png  # noqa: E402
 from omni_pc.state import STATE  # noqa: E402
@@ -446,6 +446,98 @@ class TestWorkers(Base):
                 break
             time.sleep(0.05)
         self.assertEqual(status, "DONE")
+
+
+class _StubClient:
+    """Scripted GeminiPC stand-in for direct Orchestrator._run_one tests."""
+
+    def __init__(self, script):
+        self.script = list(script)
+        self.seen_history = []
+
+    def plan_goal(self, goal, apps_summary=""):
+        return None
+
+    def decide(self, **kw):
+        self.seen_history.append(list(kw.get("history") or []))
+        return self.script.pop(0) if self.script else {"action": "DONE", "reply": "stub done"}
+
+
+class TestCheckerMemory(Base):
+    """Phase 4: Checker Agent verification/retry + Task Memory lessons."""
+
+    def setUp(self):
+        self._tmp = tempfile.mkdtemp(prefix="omni_mem_")
+        self._old_mem = task_memory.MEMORY
+        task_memory.MEMORY = task_memory.TaskMemory(os.path.join(self._tmp, "mem.json"))
+
+    def tearDown(self):
+        task_memory.MEMORY = self._old_mem
+        shutil.rmtree(self._tmp, ignore_errors=True)
+
+    def test_check_step_rules(self):
+        self.assertEqual(agents.check_step({"action": "FILE_READ", "path": "x"}, "FAILED: nope", {})[0], False)
+        self.assertEqual(agents.check_step({"action": "FILE_WRITE", "path": "x"}, "Wrote x", {}, True)[0], True)
+        self.assertEqual(agents.check_step({"action": "FILE_WRITE", "path": "x"}, "Wrote x", {}, False)[0], False)
+        self.assertEqual(agents.check_step({"action": "OPEN_APP", "name": "WhatsApp"}, "opened",
+                                           {"windows": ["WhatsApp"], "active_window": "WhatsApp"})[0], True)
+        self.assertEqual(agents.check_step({"action": "OPEN_APP", "name": "WhatsApp"}, "opened",
+                                           {"windows": ["Chrome"], "active_window": "Chrome"})[0], False)
+        self.assertIsNone(agents.check_step({"action": "OPEN_APP", "name": "WhatsApp"}, "opened", {"windows": []})[0])
+        self.assertEqual(agents.check_step({"action": "CLICK"}, "clicked", {})[0], True)
+
+    def test_task_memory_store(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "mem.json")
+            mem = task_memory.TaskMemory(path)
+            self.assertTrue(mem.record_task("youtube kholo", "AGENT", "done", "ok"))
+            self.assertTrue(mem.record_task("file poro", "AGENT", "failed", "", "FAILED: not found"))
+            self.assertEqual(mem.last_unfinished()["goal"], "file poro")
+            self.assertTrue(mem.record_lesson("file poro", "FAILED: file not found", "check path first"))
+            self.assertFalse(mem.record_lesson("file poro", "FAILED: file not found", "dup"))
+            rel = mem.lessons_for("file poro again")
+            self.assertTrue(rel and "not found" in rel[0]["error"])
+            self.assertFalse(mem.lessons_for("totally unrelated cooking recipe"))
+            mem.remember_entity("name", "Gopal Bhar", "cartoon name, not a number")
+            self.assertEqual(mem.entity("name", "gopal bhar")["note"], "cartoon name, not a number")
+            mem2 = task_memory.TaskMemory(path)  # reloads from disk
+            self.assertEqual(len(mem2.recent_tasks(5)), 2)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("{broken")
+            self.assertEqual(task_memory.TaskMemory(path).recent_tasks(5), [])  # corrupt -> empty, no crash
+
+    def test_checker_retry_honest_stop_same_step(self):
+        missing = os.path.join(self._tmp, "no-such-file.txt")
+        stub = _StubClient([{"action": "FILE_READ", "path": missing}] * 3 + [{"action": "DONE", "reply": "ok"}])
+        orch = Orchestrator(self.ctx.controller, client=stub)
+        reply = orch._run_one("missing file ta poro", "AGENT")
+        self.assertIn("থামিয়ে", reply)  # honest stop, never claims success
+        self.assertTrue(any(e.get("tag") == "CHECKER" for e in STATE.logs))
+        self.assertTrue(task_memory.MEMORY.lessons_for("missing file poro"))
+        self.assertEqual(task_memory.MEMORY.recent_tasks(1)[0]["status"], "failed")
+
+    def test_checker_asks_after_three_varied_failures(self):
+        paths = [os.path.join(self._tmp, f"missing-{i}.txt") for i in range(3)]
+        stub = _StubClient([{"action": "FILE_READ", "path": pth} for pth in paths] + [{"action": "DONE", "reply": "ok"}])
+        orch = Orchestrator(self.ctx.controller, client=stub)
+        asked = []
+
+        def _ask(q):
+            asked.append(q)
+            return "থামো"
+
+        orch._ask_question = _ask
+        reply = orch._run_one("missing files poro", "AGENT")
+        self.assertTrue(asked, "checker must ask Sir after 3 consecutive failures")
+        self.assertIn("থামিয়ে", reply)
+
+    def test_lessons_injected_into_history(self):
+        task_memory.MEMORY.record_lesson("youtube search koro", "FAILED: window not found", "wait then focus window")
+        stub = _StubClient([{"action": "DONE", "reply": "stub done"}])
+        orch = Orchestrator(self.ctx.controller, client=stub)
+        orch._run_one("youtube search koro", "AGENT")
+        self.assertTrue(stub.seen_history)
+        self.assertTrue(any("MEMORY LESSONS" in h for h in stub.seen_history[0]))
 
 
 class TestPromptsAndSpeed(Base):

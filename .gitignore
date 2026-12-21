@@ -26,3 +26,5 @@ __pycache__/
 pc/bin/cloudflared*
 pc/omni_live_status.json
 pc/.cloudflared/
+pc/omni_task_memory.json
+pc/omni_task_memory.json.tmp
