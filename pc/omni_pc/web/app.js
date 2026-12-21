@@ -1880,6 +1880,7 @@
   }
 
   const BP_AGENT_SHORT = { NEXUS_PLANNER: "MAIN", SPECTRA_VISION: "VISION", EXECUTOR_BOT: "EXECUTOR", GUARDIAN_CORE: "GUARDIAN" };
+  const BP_STATUS_LABEL = { pending: "Pending", active: "Running", running: "Running", done: "Done", failed: "Failed" };
   function renderBlueprint(bp, queue) {
     const steps = (bp && bp.steps) || [];
     if (blueprintMini) {
@@ -1887,7 +1888,7 @@
       steps.slice(0, 5).forEach((s) => {
         const row = document.createElement("div");
         row.className = "bp-mini-row " + (s.status || "");
-        row.innerHTML = `<span class="bp-dot"></span><b>${escapeHtml(BP_AGENT_SHORT[s.agent] || s.agent || "")}</b><span>${escapeHtml(s.task || "")}</span>`;
+        row.innerHTML = `<span class="bp-dot"></span><b>${escapeHtml(s.worker_label || BP_AGENT_SHORT[s.agent] || s.agent || "")}</b><span>${escapeHtml(s.task || "")}</span>`;
         blueprintMini.appendChild(row);
       });
     }
@@ -1906,7 +1907,7 @@
       steps.forEach((s, i) => {
         const row = document.createElement("div");
         row.className = "bp-step " + (s.status || "");
-        row.innerHTML = `<span class="bp-connector">${i + 1}.</span><span class="bp-agent">${escapeHtml(s.agent || "")}</span><span class="bp-task">${escapeHtml(s.task || "")}</span><span class="bp-st">${escapeHtml(s.status || "")}</span>`;
+        row.innerHTML = `<span class="bp-connector">${i + 1}.</span><span class="bp-agent">${escapeHtml(s.worker_label || s.agent || "")}</span><span class="bp-task">${escapeHtml(s.task || "")}</span><span class="bp-st">${escapeHtml(BP_STATUS_LABEL[s.status] || s.status || "")}</span>`;
         blueprintList.appendChild(row);
       });
     }

@@ -46,6 +46,9 @@ class RuntimeState:
         self.live_activity: dict = {"text": "Standby", "window": "", "step": 0, "action": ""}
         # A clarifying question OMNI asked mid-task and is waiting on.
         self.ask_pending: dict | None = None
+        # Phase 2 multi-agent activity: role id -> {status, task} for the
+        # 9-agent team (PLANNER/TASK_DIVIDER/workers/CHECKER/MEMORY_AGENT).
+        self.agent_activity: dict = {}
 
     def snapshot(self) -> dict:
         with self._lock:
@@ -66,6 +69,7 @@ class RuntimeState:
                 "work_queue": list(self.work_queue),
                 "live_activity": dict(self.live_activity),
                 "ask_pending": copy.deepcopy(self.ask_pending),
+                "agent_activity": copy.deepcopy(self.agent_activity),
             }
 
     def subscribe(self) -> queue.Queue:
@@ -118,7 +122,20 @@ class RuntimeState:
         with self._lock:
             for a in self.squad:
                 a["status"] = "ACTIVE" if a["id"] == "GUARDIAN_CORE" else "STANDBY"
+            self.agent_activity = {}
         self.publish("squad", {"squad": self.squad})
+        self.publish("agent_activity", {"agent_activity": {}})
+
+    def set_agent_activity(self, role: str, status: str, task: str = "") -> None:
+        """Phase 2: one multi-agent role's live status (PLANNING/RUNNING/DONE/
+        FAILED...) for the architecture view; also kept in the snapshot."""
+        role = str(role or "").strip().upper()
+        if not role:
+            return
+        with self._lock:
+            self.agent_activity[role] = {"status": str(status or ""), "task": str(task or "")[:80]}
+            current = dict(self.agent_activity[role])
+        self.publish("agent_activity", {"role": role, "status": current["status"], "task": current["task"]})
 
     def set_blueprint(self, blueprint: dict) -> None:
         with self._lock:

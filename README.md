@@ -37,6 +37,8 @@ Extract করে যেকোনো একটা চালালেই হব�
   - মাঝপথে **প্রশ্ন/উত্তর** বললে loop-এর পরের ধাপেই সেটা ব্যবহার করবে।
 - **Mini window / Floating-এ live কাজ দেখা:** SHARE SCREEN-এর মিনি উইন্ডোতে (PC-র টুকরো Tk window ও Android floating HUD দুটোতেই) এখন দেখা যায় OMNI এখন কোথায় কী করছে — step, action, active window/app, আর কিউতে কয়টা কাজ বাকি।
 - **Agent Mode blueprint (নকশা):** কাজ পেলেই প্রথমে মূল এজেন্ট (NEXUS-PLANNER) নকশা বানিয়ে ধাপগুলো সহকারী এজেন্টদের মধ্যে ভাগ করে দেয় — SPECTRA-VISION স্ক্রিন দেখে জায়গা চিনবে, EXECUTOR-BOT কাজ করবে, GUARDIAN-CORE নিরাপত্তা দেখবে। HUD-এর 4-AGENT SQUAD কার্ডের নিচে নকশার ধাপগুলো live আপডেট হয়; কার্ডে tap করলে বড় blueprint view খোলে। সব শেষ হলে জমা দেওয়ার উত্তর বলবে।
+
+- **Multi-Agent System — Phase 2 (Planner + Task Divider):** Agent Mode-এ এখন Planner Agent ছোট text call দিয়ে আসল plan বানায় (fail হলে আগের template fallback — প্রথম action দেরি হয় না), Task Divider কাজ ছোট ছোট ধাপে ভাগ করে Browser/File/Code/App/Voice Worker ঠিক করে, আর প্রতিটা ধাপের অবস্থা Pending/Running/Done/Failed লাইভ দেখা যায় (ভুল হলে লাল)। Assistant Mode-এ planner call হয় না — আগের মতোই দ্রুত।
 - **জিজ্ঞাসা করা:** মাঝপথে সত্যিকারের দরকার হলে (কোন contact/file ঠিক বুঝতে না পারলে) OMNI নিজে ভয়েসে একটা ছোট প্রশ্ন করে থামবে — আপনি বললেই/লিখলেই উত্তর পেয়ে আবার এগিয়ে যাবে। বিপজ্জনক কাজের Guardian অনুমতিতেও মুখে "হ্যাঁ/না" বললেই উত্তর হবে।
 
 ### 🌐 Outside Link — ফোন থেকে কথা বলা ও PC control (সহজ Quick Tunnel)

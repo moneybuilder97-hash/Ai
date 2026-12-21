@@ -10,6 +10,7 @@ import urllib.parse
 import uuid
 from collections import deque
 
+from . import agents
 from . import apps as appmod
 from . import config
 from .control import PCController, is_dangerous
@@ -271,6 +272,52 @@ class GeminiPC:
         raise RuntimeError(last_err)
 
 
+    def plan_goal(self, goal: str, apps_summary: str = "") -> list[dict] | None:
+        """Planner Agent: one small text-only call -> ordered plan steps.
+
+        Never raises: ANY failure (no key, network, bad JSON) returns None and
+        the caller instantly falls back to the deterministic template, so the
+        first real action is never blocked by planning.
+        """
+        try:
+            key = config.api_key()
+            if not key:
+                return None
+            base = config.get("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com").rstrip("/")
+            candidates: list[str] = []
+            for m in (config.model_name(), "gemini-3.5-flash-lite", "gemini-3.8-flash"):
+                if m and m not in candidates:
+                    candidates.append(m)
+            body = {
+                "system_instruction": {"parts": [{"text": agents.PLANNER_SYSTEM}]},
+                "contents": [{"role": "user", "parts": [{"text": agents.build_planner_user(goal, apps_summary)}]}],
+                "generationConfig": {
+                    "responseMimeType": "application/json",
+                    "maxOutputTokens": 700,
+                    "temperature": 0.3,
+                    "thinkingConfig": {"thinkingLevel": "MINIMAL"},
+                },
+            }
+            for model in candidates[:2]:
+                try:
+                    status, raw_text = _post_json_keepalive(
+                        base, f"/v1beta/models/{model}:generateContent", body,
+                        {"x-goog-api-key": key}, timeout=20)
+                except (http.client.HTTPException, OSError):
+                    continue
+                if status != 200:
+                    continue
+                try:
+                    steps = agents.parse_plan_steps(extract_text(json.loads(raw_text)))
+                except Exception:
+                    continue
+                if steps:
+                    return steps
+            return None
+        except Exception:
+            return None
+
+
 def extract_text(raw: dict) -> str:
     try:
         parts = raw["candidates"][0]["content"]["parts"]
@@ -383,44 +430,16 @@ def normalized_sig(act: dict, active_window: str = "") -> str:
     return summarize(act)
 
 
-def build_blueprint(goal: str, mode: str) -> dict:
-    """The নকশা/blueprint for one goal: steps assigned to specialist assistants.
+def build_blueprint(goal: str, mode: str, plan_steps: list[dict] | None = None) -> dict:
+    """The নকশা/blueprint for one goal (Phase 2 multi-agent system).
 
-    Deterministic (no extra API call, so the first action still starts instantly):
-    the main agent (NEXUS-PLANNER) divides the work, SPECTRA-VISION finds things,
-    EXECUTOR-BOT does the hands-on steps, GUARDIAN-CORE guards every step.
+    AGENT mode with a Planner plan divides the real plan steps among the
+    Worker Agents; without one (or in ASSISTANT mode) the original
+    deterministic template is used unchanged. All assignment rules live in
+    omni_pc/agents.py; this wrapper keeps the historical import path and
+    output shape (legacy agent ids) while adding worker/batch fields.
     """
-    low = (goal or "").lower()
-    raw: list[tuple[str, str]] = [("NEXUS_PLANNER", f"নকশা তৈরি ও কাজ ভাগ: {(goal or '')[:60]}")]
-    if mode == "AGENT":
-        raw.append(("GUARDIAN_CORE", "নিরাপত্তা পরিকল্পনা (সব ধাপে নজর)"))
-    wants_open = any(w in low for w in ("খোল", "open", "চালু", "launch", "visit", "ওয়েবসাইট", "সাইটে যাও"))
-    wants_click = any(w in low for w in ("ক্লিক", "click", "ট্যাপ", "tap", "বোতাম"))
-    wants_search = any(w in low for w in ("সার্চ", "search", "খোঁজ", "find", "দেখাও"))
-    wants_type = any(w in low for w in ("লিখ", "type", "write", "পাঠা", "send", "মেসেজ", "message", "বার্তা"))
-    if wants_open:
-        raw.append(("EXECUTOR_BOT", "অ্যাপ/পেজ খোলা"))
-    raw.append(("SPECTRA_VISION", "স্ক্রিন দেখে সঠিক জায়গা চেনা"))
-    did_something = wants_open
-    if wants_click:
-        raw.append(("EXECUTOR_BOT", "নাম/বাটনে ক্লিক করে এগিয়ে যাওয়া"))
-        did_something = True
-    if wants_search:
-        raw.append(("EXECUTOR_BOT", "সার্চ করে ফলাফল আনা"))
-        did_something = True
-    if wants_type:
-        raw.append(("EXECUTOR_BOT", "একবার লিখে পাঠানো (COUNT RULE)"))
-        did_something = True
-    if not did_something:
-        raw.append(("EXECUTOR_BOT", "কাজটি করা"))
-    raw.append(("SPECTRA_VISION", "ফলাফল যাচাই করা"))
-    return {
-        "goal": goal or "",
-        "mode": mode or "",
-        "status": "planning",
-        "current": 0,
-        "steps": [{"agent": a, "task": t, "status": "pending"} for a, t in raw],
-    }
+    return agents.make_blueprint(goal, mode, plan_steps)
 
 
 _STOP_CUES = (
@@ -755,11 +774,11 @@ class Orchestrator:
             return
         idx = max(0, min(int(index), len(steps) - 1))
         for i, st in enumerate(steps):
-            if i < idx:
+            if i < idx and st.get("status") != "failed":
                 st["status"] = "done"
             elif i == idx:
                 st["status"] = status
-            elif st.get("status") not in ("done",):
+            elif st.get("status") not in ("done", "failed"):
                 st["status"] = "pending"
         bp["current"] = idx
         STATE.set_blueprint(bp)
@@ -826,14 +845,30 @@ class Orchestrator:
         STATE.add_chat("user", goal)
         STATE.log("GOAL", f"[{mode}] {goal}")
         self._ack_start()
-        # Blueprint phase (AGENT mode): main agent divides the work among the
-        # specialist assistants BEFORE the first action, shown live in the HUD.
-        blueprint = build_blueprint(goal, mode)
+        # Blueprint phase (AGENT mode): Planner Agent makes the real plan
+        # (one small text-only call; instant fallback template on any failure),
+        # then Task Divider assigns each step to a Worker Agent — all BEFORE
+        # the first action, shown live in the HUD. ASSISTANT mode keeps only
+        # the fast template (no planner call).
+        plan_steps = None
+        if mode == "AGENT" and not looks_like_plain_question(goal):
+            STATE.set_agent_activity("PLANNER", "PLANNING", goal[:60])
+            try:
+                plan_steps = self.client.plan_goal(goal, appmod.summary())
+            except Exception:
+                plan_steps = None
+            STATE.set_agent_activity(
+                "PLANNER", "DONE" if plan_steps else "STANDBY",
+                f"{len(plan_steps)} steps" if plan_steps else "fallback template")
+            STATE.set_agent_activity("TASK_DIVIDER", "RUNNING", "dividing plan")
+        blueprint = build_blueprint(goal, mode, plan_steps)
         STATE.set_blueprint(blueprint)
+        if mode == "AGENT":
+            STATE.set_agent_activity("TASK_DIVIDER", "DONE", f"{len(blueprint.get('steps') or [])} tasks")
         STATE.set_live_activity(f"নকশা তৈরি — কাজ শুরু: {goal[:70]}", step=0)
         if mode == "AGENT":
             STATE.log("BLUEPRINT", " | ".join(
-                f"{s['agent']}: {s['task']}" for s in blueprint["steps"]))
+                f"{s.get('worker_label') or s['agent']}: {s['task']}" for s in blueprint["steps"]))
         history: list[str] = []
         recent: list[tuple[str, int]] = []
         sends_done = 0
@@ -935,16 +970,30 @@ class Orchestrator:
                 if reason and not self._ask_approval(reason):
                     history.append(f"{step}. {sig} -> DENIED by Mubarak Sir")
                     STATE.log("GUARDIAN", "Denied by user")
+                    self._set_blueprint_step(blueprint, step - 1, "failed")
                     final_reply = "ঠিক আছে Mubarak Sir, অনুমতি পাইনি তাই কাজটি করলাম না।"
                     break
 
                 STATE.set_visual("EXECUTING", f"Executing • {act['action']}")
                 STATE.set_squad("EXECUTOR_BOT", "ACTING")
+                _bp_steps = blueprint.get("steps") or []
+                _bp_step = _bp_steps[min(step - 1, len(_bp_steps) - 1)] if _bp_steps else {}
+                _bp_worker = _bp_step.get("worker") or "APP_WORKER"
+                try:
+                    STATE.set_agent_activity(_bp_worker, "RUNNING", str(_bp_step.get("task") or act["action"])[:60])
+                except Exception:
+                    pass
                 try:
                     outcome = self.pc.execute(act)
                 except Exception as e:
                     outcome = f"FAILED: {e}"
                 STATE.set_squad("EXECUTOR_BOT", "STANDBY")
+                _failed = str(outcome).startswith("FAILED")
+                try:
+                    STATE.set_agent_activity(_bp_worker, "FAILED" if _failed else "DONE", str(outcome)[:60])
+                    STATE.set_agent_activity("CHECKER", "FAILED" if _failed else "DONE", str(outcome)[:60])
+                except Exception:
+                    pass
                 STATE.log("DO", outcome)
                 if is_send_action(act, prev_kind) and not str(outcome).startswith("FAILED"):
                     sends_done += 1
@@ -956,7 +1005,7 @@ class Orchestrator:
                     window=obs.get("active_window") or "", step=step,
                     action=act["action"],
                 )
-                self._set_blueprint_step(blueprint, step - 1, "done")
+                self._set_blueprint_step(blueprint, step - 1, "failed" if _failed else "done")
                 done_now = bool(act.get("final") and act.get("reply")) and not str(outcome).startswith("FAILED")
 
                 if act["action"] in AUTO_FLOAT_ACTIONS and not str(outcome).startswith("FAILED"):
@@ -988,7 +1037,8 @@ class Orchestrator:
                 else:
                     blueprint["status"] = "done"
                     for st in blueprint.get("steps", []):
-                        st["status"] = "done"
+                        if st.get("status") != "failed":
+                            st["status"] = "done"
                 STATE.set_blueprint(blueprint)
             STATE.reset_squad()
             if replaced:

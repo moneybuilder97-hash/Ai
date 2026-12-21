@@ -312,6 +312,10 @@ body.is-remote .mobile-only-msg{display:block!important}
 .bp-step.done{opacity:.65}
 .bp-step.done .bp-st{color:var(--ok);border-color:rgba(0,230,118,.4)}
 .bp-step .bp-connector{color:var(--p);font-weight:700}
+.bp-step.failed{border-color:rgba(244,67,54,.55)}
+.bp-step.failed .bp-st{color:#ff6b5e;border-color:rgba(244,67,54,.5)}
+.bp-mini-row.failed{color:#ff6b5e}
+.bp-mini-row.failed .bp-dot{background:#ff5252;box-shadow:0 0 8px #ff5252}
 
 /* CHAT MODAL */
 .chat-modal{width:100%;max-width:720px;height:82vh;display:flex;flex-direction:column;padding:18px}

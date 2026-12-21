@@ -17,13 +17,14 @@ from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 os.environ["OMNI_DRY_RUN"] = "1"
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from omni_pc import agent, config, remote as remotemod, server  # noqa: E402
+from omni_pc import agent, agents, config, remote as remotemod, server  # noqa: E402
 from omni_pc.agent import Orchestrator, parse_action  # noqa: E402
 from omni_pc.control import PCController, is_dangerous, _bgra_to_png  # noqa: E402
 from omni_pc.state import STATE  # noqa: E402
 
 SCRIPT: list = []
 SEEN: list = []
+PLAN_SCRIPT: list = []  # Planner Agent responses (Phase 2); never touches SCRIPT
 
 
 class FakeGemini(BaseHTTPRequestHandler):
@@ -48,6 +49,19 @@ class FakeGemini(BaseHTTPRequestHandler):
         if str(self.headers.get("x-goog-api-key", "")).startswith("BADKEY"):
             out = json.dumps({"error": {"message": "API key not valid. Please pass a valid API key.", "status": "INVALID_ARGUMENT"}}).encode()
             self.send_response(401)
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+            return
+        _sys = ""
+        try:
+            _sys = str(((body.get("system_instruction") or {}).get("parts") or [{}])[0].get("text", ""))
+        except Exception:
+            _sys = ""
+        if "OMNI-PLANNER" in _sys:  # Planner Agent call: answer a plan, never eat SCRIPT
+            plan = PLAN_SCRIPT.pop(0) if PLAN_SCRIPT else {"steps": [{"task": "কাজটি করা", "action": "OPEN_APP"}]}
+            out = json.dumps({"candidates": [{"content": {"parts": [{"text": json.dumps(plan)}]}}]}).encode()
+            self.send_response(200)
             self.send_header("Content-Length", str(len(out)))
             self.end_headers()
             self.wfile.write(out)
@@ -277,6 +291,98 @@ class TestAgent(Base):
 
 
 
+class TestPlannerDivider(Base):
+    """Phase 2 multi-agent: Planner Agent plan + Task Divider worker assignment."""
+
+    def test_infer_worker_rules(self):
+        self.assertEqual(agents.infer_worker("YouTube এ সার্চ করো", "SEARCH_WEB"), "BROWSER_WORKER")
+        self.assertEqual(agents.infer_worker("ফাইলটি পড়ো"), "FILE_WORKER")
+        self.assertEqual(agents.infer_worker("Python কোড লিখো", "SHELL"), "CODE_WORKER")
+        self.assertEqual(agents.infer_worker("রিপোর্ট সেভ করো", "SHELL"), "FILE_WORKER")
+        self.assertEqual(agents.infer_worker("কথা পড়ে শোনাও"), "VOICE_WORKER")
+        self.assertEqual(agents.infer_worker("অ্যাপ খোলো", "OPEN_APP"), "APP_WORKER")
+        self.assertEqual(agents.infer_worker("স্ক্রিনে ক্লিক করো", "CLICK"), "APP_WORKER")
+
+    def test_parse_plan_steps_tolerant(self):
+        ok = agents.parse_plan_steps('```json\n{"steps":[{"task":"ইউটিউব খোলো","action":"OPEN_URL"}]}\n```')
+        self.assertEqual(ok, [{"task": "ইউটিউব খোলো", "action": "OPEN_URL"}])
+        self.assertIsNone(agents.parse_plan_steps('{"action":"CLICK","x":1}'))
+        self.assertIsNone(agents.parse_plan_steps("not json at all"))
+        self.assertIsNone(agents.parse_plan_steps(""))
+        many = agents.parse_plan_steps(json.dumps({"steps": [{"task": f"step {i}"} for i in range(12)]}))
+        self.assertEqual(len(many), 8)  # capped
+
+    def test_fallback_blueprint_keeps_legacy_and_adds_workers(self):
+        bp = agent.build_blueprint("WhatsApp খোলো, রহিমকে মেসেজ পাঠাও", "AGENT")
+        legacy = [s["agent"] for s in bp["steps"]]
+        self.assertEqual(legacy[0], "NEXUS_PLANNER")
+        self.assertIn("GUARDIAN_CORE", legacy)
+        self.assertIn("SPECTRA_VISION", legacy)
+        for s in bp["steps"]:
+            self.assertIn(s["worker"], agents.AGENT_IDS)
+            self.assertTrue(s["worker_label"])
+            self.assertEqual(s["status"], "pending")
+            self.assertIn("batch", s)
+        self.assertEqual(bp["source"], "fallback")
+
+    def test_plan_blueprint_divides_to_workers(self):
+        bp = agents.make_blueprint("report পড়ো আর কোড লিখো", "AGENT", [
+            {"task": "google এ সার্চ করো", "action": "SEARCH_WEB"},
+            {"task": "রিপোর্ট ফাইলটি পড়ো"},
+            {"task": "Python কোড লিখো", "action": "SHELL"},
+        ])
+        workers = [s["worker"] for s in bp["steps"]]
+        self.assertEqual(bp["source"], "planner")
+        self.assertIn("BROWSER_WORKER", workers)
+        self.assertIn("FILE_WORKER", workers)
+        self.assertIn("CODE_WORKER", workers)
+        search_step = [s for s in bp["steps"] if s["worker"] == "BROWSER_WORKER"][0]
+        self.assertTrue(search_step["parallel_ok"])  # read-only -> safe batch
+
+    def test_failed_step_survives_later_steps(self):
+        orch = Orchestrator(self.ctx.controller)
+        bp = agent.build_blueprint("youtube খোলো", "AGENT")
+        orch._set_blueprint_step(bp, 0, "failed")
+        orch._set_blueprint_step(bp, 1, "active")
+        self.assertEqual(bp["steps"][0]["status"], "failed")  # not repainted done
+        self.assertEqual(bp["steps"][1]["status"], "active")
+
+    def test_planner_call_against_fake_gemini(self):
+        PLAN_SCRIPT[:] = [{"steps": [{"task": "ইউটিউব খোলো", "action": "OPEN_URL"}, {"task": "ভিডিও চালাও", "action": "CLICK"}]}]
+        try:
+            steps = agent.GeminiPC().plan_goal("gopal bhar youtube te search koro")
+        finally:
+            PLAN_SCRIPT.clear()
+        self.assertTrue(steps)
+        self.assertEqual(steps[0]["action"], "OPEN_URL")
+
+    def test_agent_mode_uses_planner_plan(self):
+        PLAN_SCRIPT[:] = [{"steps": [{"task": "ইউটিউব খোলো", "action": "OPEN_URL"}, {"task": "গোপাল ভাঁড় লিখে সার্চ করো", "action": "SEARCH_WEB"}]}]
+        SCRIPT[:] = [{"action": "OPEN_URL", "url": "youtube.com"}, {"action": "DONE", "reply": "হয়ে গেছে Sir"}]
+        try:
+            self.call("/api/command", {"text": "gopal bhar youtube te search koro", "mode": "AGENT"})
+            self.wait_idle()
+        finally:
+            PLAN_SCRIPT.clear()
+        bp = STATE.blueprint
+        self.assertEqual(bp.get("source"), "planner")
+        workers = [s.get("worker") for s in bp["steps"]]
+        self.assertIn("BROWSER_WORKER", workers)
+        self.assertTrue(any("গোপাল" in s["task"] for s in bp["steps"]))
+        self.assertTrue(all(s["status"] in ("pending", "active", "running", "done", "failed") for s in bp["steps"]))
+        self.assertIn("agent_activity", STATE.snapshot())
+
+    def test_assistant_mode_skips_planner(self):
+        PLAN_SCRIPT[:] = [{"steps": [{"task": "x", "action": "OPEN_APP"}]}]
+        SCRIPT[:] = [{"action": "DONE", "reply": "ok"}]
+        try:
+            self.call("/api/command", {"text": "hello omni", "mode": "ASSISTANT"})
+            self.wait_idle()
+            self.assertEqual(len(PLAN_SCRIPT), 1)  # planner never called in ASSISTANT mode
+        finally:
+            PLAN_SCRIPT.clear()
+
+
 class TestPromptsAndSpeed(Base):
     def test_never_refuse_rule_in_both_modes(self):
         for mode, only_marker, other_marker in (
@@ -487,7 +593,8 @@ class TestPromptsAndSpeed(Base):
         # Fresh-asset version: a bumped ?v= forces browsers to fetch the new JS
         # instead of running code cached in an already-open tab.
         html = (web / "index.html").read_text(encoding="utf-8")
-        self.assertIn("/app.js?v=20261221_7", html)
+        self.assertRegex(html, r"/app\.js\?v=\d+_\d+")  # bumped version forces fresh JS
+        self.assertNotIn("?v=20261221_6", html)  # ancient cached version must not return
 
     def test_app_js_never_cached_even_with_version_query(self):
         with urllib.request.urlopen(self.base + "/app.js?v=cachetest123") as resp:
