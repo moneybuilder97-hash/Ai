@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 os.environ["OMNI_DRY_RUN"] = "1"
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from omni_pc import agent, agents, config, news, remote as remotemod, server, task_memory  # noqa: E402
+from omni_pc import agent, agents, config, news, research, remote as remotemod, server, task_memory  # noqa: E402
 from omni_pc.agent import Orchestrator, parse_action  # noqa: E402
 from omni_pc.control import PCController, is_dangerous, _bgra_to_png  # noqa: E402
 from omni_pc.state import STATE  # noqa: E402
@@ -705,6 +705,155 @@ class TestPhase7StartupNews(Base):
         js = self._read("app.js")
         for marker in ("renderStartupBrief", "speakStartupText", "pendingStartupSpeechText",
                        "startup_brief", "startup-settings", "syncStartupSettings"):
+            self.assertIn(marker, js)
+
+
+class TestPhase8BrainVoiceResearch(Base):
+    """Phase 8: brain-first entities, unique speech, voice-gender lock, research."""
+
+    def _read(self, rel):
+        import pathlib as _pl
+        return (_pl.Path(__file__).resolve().parent.parent / "omni_pc" / "web" / rel).read_text(encoding="utf-8")
+
+    def test_gender_lock_helpers_and_persistence(self):
+        self.assertEqual(config.voice_gender("Aoede"), "female")
+        self.assertEqual(config.voice_gender("fenrir"), "male")
+        self.assertEqual(config.voice_gender("Nope"), "")
+        self.assertEqual(config.ensure_gender_voice("Fenrir", "female"), "Aoede")
+        self.assertEqual(config.ensure_gender_voice("Kore", "female"), "Kore")
+        self.assertEqual(config.ensure_gender_voice("Aoede", "male"), "Fenrir")
+        self.assertEqual(config.ensure_gender_voice("Kore", "orb"), "Kore")
+        self.assertEqual(config.voice_gender(config.ensure_gender_voice(None, "male")), "male")
+        self.assertEqual(config.normalize_persona_gender("archer"), "male")
+        self.assertEqual(config.normalize_persona_gender("junk"), "orb")
+        with tempfile.TemporaryDirectory() as td:
+            env_path = os.path.join(td, ".env")
+            with mock.patch.object(config, "ENV_FILES", [env_path]), \
+                    mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("OMNI_PERSONA_GENDER", None)
+                self.assertEqual(config.persona_gender(), "orb")
+                self.assertEqual(config.save_persona_gender("female"), "female")
+                self.assertEqual(config.persona_gender(), "female")  # persists in .env
+
+    def test_persona_endpoint_locks_avatar_voice(self):
+        state = {"voice": "Fenrir", "gender": "orb"}
+        voice_saves: list = []
+
+        def fake_save_persona(g):
+            state["gender"] = g
+            return g
+
+        def fake_save_voice(model=None, voice=None):
+            if voice:
+                state["voice"] = voice
+                voice_saves.append(voice)
+
+        with mock.patch.object(config, "tts_voice", side_effect=lambda: state["voice"]), \
+                mock.patch.object(config, "save_persona_gender", side_effect=fake_save_persona), \
+                mock.patch.object(config, "save_voice_settings", side_effect=fake_save_voice), \
+                mock.patch.object(config, "tts_model", return_value="gemini-3.8-flash-lite-tts"):
+            code, r = self.call("/api/persona", {"gender": "aria"})
+            self.assertTrue(r["ok"], r)
+            self.assertEqual(r["gender"], "female")
+            self.assertEqual(r["voice"], "Aoede")  # wrong gender corrected by the lock
+            self.assertEqual(voice_saves, ["Aoede"])
+            code, r = self.call("/api/persona", {"gender": "orb"})
+            self.assertEqual(r["gender"], "orb")
+            self.assertEqual(r["voice"], "Aoede")  # orb keeps its designated voice
+            self.assertEqual(len(voice_saves), 1)  # no forced change for orb
+            code, r = self.call("/api/persona", {"gender": "junk"})
+            self.assertEqual(code, 400)
+
+    def test_voice_save_sets_persona_gender(self):
+        state = {"voice": "Fenrir"}
+        persona_saves: list = []
+
+        def fake_save_voice(model=None, voice=None):
+            if voice:
+                state["voice"] = voice
+
+        def fake_save_persona(g):
+            persona_saves.append(g)
+            return g
+
+        with mock.patch.object(config, "tts_voice", side_effect=lambda: state["voice"]), \
+                mock.patch.object(config, "save_voice_settings", side_effect=fake_save_voice), \
+                mock.patch.object(config, "save_persona_gender", side_effect=fake_save_persona), \
+                mock.patch.object(config, "persona_gender", return_value="orb"), \
+                mock.patch.object(config, "tts_model", return_value="gemini-3.8-flash-lite-tts"):
+            code, r = self.call("/api/voice", {"voice": "Kore"})
+            self.assertTrue(r["ok"], r)
+            self.assertEqual(r["persona_gender"], "female")
+            self.assertEqual(persona_saves, ["female"])
+
+    def test_research_keywords_parser_and_format(self):
+        self.assertTrue(research.looks_like_research("আজকের সোনার দাম কত"))
+        self.assertTrue(research.looks_like_research("what is the latest price?"))
+        self.assertFalse(research.looks_like_research("Chrome খোলো"))
+        self.assertFalse(research.looks_like_research(""))
+        page = (
+            '<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.example.com%2Fgold">সোনার দাম আজ</a>'
+            '<a class="result__snippet">আজ ভরি প্রতি দাম বেড়েছে</a>'
+            '<a rel="nofollow" href="https://other.example.org/b" class="result__a">দ্বিতীয় ফল</a>'
+            '<a class="result__snippet">সারাংশ দুই</a>'
+        )
+        items = research.parse_duckduckgo_html(page, 5)
+        self.assertEqual(items[0]["source"], "example.com")
+        self.assertEqual(items[0]["link"], "https://www.example.com/gold")
+        self.assertEqual(items[1]["source"], "other.example.org")
+        self.assertIn("example.com", research.format_findings(items))
+
+        def fetcher(url):
+            return page if "duckduckgo" in url else "<rss></rss>"
+
+        found = research.research("gold price today", 5, fetcher=fetcher, feeds=[])
+        self.assertEqual(found[0]["title"], "সোনার দাম আজ")
+        self.assertEqual(research.research("gold price today", 5, fetcher=lambda u: (_ for _ in ()).throw(OSError("down")), feeds=[]), [])
+
+    def test_brain_injections_entities_spoken_and_research(self):
+        mem = task_memory.TaskMemory(os.path.join(tempfile.mkdtemp(), "mem.json"))
+        mem.remember_entity("name", "গোপাল ভাঁড়", "cartoon name")
+        mem.record_spoken("হয়ে গেছে Sir।")
+        findings = [{"title": "সোনার দাম বেড়েছে", "source": "example.com",
+                     "link": "https://example.com/gold", "snippet": "আজ ভরি প্রতি দাম বেড়েছে", "published": ""}]
+        with mock.patch.object(agent.task_memory, "MEMORY", mem), \
+                mock.patch.object(agent.research, "research", return_value=findings):
+            stub = _StubClient([{"action": "DONE", "reply": "সোনার দাম বলছি Sir।"}])
+            orch = Orchestrator(PCController())
+            orch.client = stub
+            orch.tts_fn = None
+            reply = orch._run_one("আজকের সোনার দাম কত", "ASSISTANT")
+            hist = " ".join(stub.seen_history[0]) if stub.seen_history else ""
+        self.assertEqual(reply, "সোনার দাম বলছি Sir।")
+        self.assertIn("গোপাল ভাঁড়", hist)          # learned entity reaches the brain
+        self.assertIn("RECENT OMNI LINES", hist)     # unique-speech context
+        self.assertIn("হয়ে গেছে Sir।", hist)
+        self.assertIn("RESEARCH FINDINGS", hist)     # live facts with sources
+        self.assertIn("সোনার দাম বেড়েছে", hist)
+        self.assertIn("example.com", hist)
+
+    def test_unique_speech_finish_varies_and_remembers(self):
+        mem = task_memory.TaskMemory(os.path.join(tempfile.mkdtemp(), "mem.json"))
+        with mock.patch.object(agent.task_memory, "MEMORY", mem):
+            orch = Orchestrator(PCController())
+            orch.tts_fn = lambda text: "fake-audio"
+            marker = "হয়ে গেছে Sir, unique-speech-test-xyz।"
+            orch._finish(marker)
+            orch._finish(marker)
+            time.sleep(0.3)
+            texts = [c["text"] for c in STATE.snapshot()["chat"]
+                     if c.get("role") == "omni" and "unique-speech-test-xyz" in str(c.get("text", ""))]
+        self.assertGreaterEqual(len(texts), 2)
+        self.assertNotEqual(texts[-1], texts[-2])  # same line is never looped
+        self.assertEqual(mem.recent_spoken(1), [texts[-1]])  # and Omni remembers saying it
+
+    def test_phase8_ui_static(self):
+        html = self._read("index.html")
+        self.assertIn("Voice-gender lock", html)
+        self.assertRegex(html, r"/app\.js\?v=\d+_\d+")
+        js = self._read("app.js")
+        for marker in ("/api/persona", "syncAvatarToPersona", "syncAvatarToVoiceGender",
+                       "personaGenderForVoice", "pickAckLine", "persona_gender"):
             self.assertIn(marker, js)
 
 

@@ -1569,7 +1569,7 @@
       const isSelected = v.name === draftTtsVoice;
       card.style.cssText = `text-align: left; padding: 10px 12px; border-radius: 10px; background: ${isSelected ? "rgba(0,229,255,0.14)" : "var(--elev)"}; border: 1px solid ${isSelected ? "var(--p)" : "var(--line)"}; display: flex; flex-direction: column; gap: 3px; cursor: pointer;`;
       card.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;"><b style="font-family:Orbitron,sans-serif;font-size:12px;color:${isSelected ? "var(--p)" : "var(--t1)"};">${escapeHtml(v.name)}</b><span style="font-family:'JetBrains Mono',monospace;font-size:9px;padding:2px 6px;border-radius:999px;border:1px solid var(--line);color:${v.gender === "Female" ? "#A8F9FF" : "#00E676"};">${escapeHtml(v.gender)}</span></div><small style="font-size:11px;color:var(--t2);line-height:1.25;">${escapeHtml(v.style)}</small>`;
-      card.addEventListener("click", () => { JarvisSfx.playClickBlip(); draftTtsVoice = v.name; renderVoiceGrid(); if (voiceStatus) { voiceStatus.style.color = "var(--p)"; voiceStatus.textContent = `নির্বাচিত: ${v.name} (${v.gender})`; } });
+      card.addEventListener("click", () => { JarvisSfx.playClickBlip(); draftTtsVoice = v.name; syncAvatarToVoiceGender(v.name); renderVoiceGrid(); if (voiceStatus) { voiceStatus.style.color = "var(--p)"; voiceStatus.textContent = `নির্বাচিত: ${v.name} (${v.gender})`; } });
       voiceGrid.appendChild(card);
     });
   }
@@ -1582,15 +1582,30 @@
       JarvisSfx.playClickBlip(); renderVoiceGrid();
     });
   });
+  function personaGenderForVoice(name) {
+    const v = (allVoices || []).find((x) => x.name === name);
+    return v ? String(v.gender || "").toLowerCase() : "";
+  }
+  function syncAvatarToPersona(gender) {
+    if (!avatarChips || !gender || gender === "orb") return;
+    const av = gender === "female" ? "aria.jpg" : gender === "male" ? "archer.jpg" : "";
+    if (!av) return;
+    avatarChips.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.av === av));
+    try { localStorage.setItem("omni_avatar", av); } catch (_) {}
+    applyAvatarSelection(av);
+  }
+  function syncAvatarToVoiceGender(voiceName) { syncAvatarToPersona(personaGenderForVoice(voiceName)); }
+
   document.querySelectorAll(".av-chip[data-av]").forEach((chip) => {
     chip.addEventListener("click", async () => {
-      const female = chip.dataset.av === "aria.jpg";
-      const voice = female ? "Aoede" : "Fenrir";
+      const av = chip.dataset.av;
+      const gender = av === "aria.jpg" ? "female" : av === "archer.jpg" ? "male" : "orb";
       try {
-        const res = await fetch("/api/voice", { method: "POST", headers: getHeaders(true), body: JSON.stringify({ voice }) });
+        const res = await fetch("/api/persona", { method: "POST", headers: getHeaders(true), body: JSON.stringify({ gender }) });
         if (!res.ok) return;
-        currentTtsVoice = voice; if (voiceBadge) voiceBadge.textContent = `🎙️ ${voice}`;
-        showToast(female ? "ফিমেল ভয়েস চালু (Aoede)" : "মেল ভয়েস চালু (Fenrir)");
+        const data = await res.json().catch(() => ({}));
+        if (data.voice) { currentTtsVoice = data.voice; if (voiceBadge) voiceBadge.textContent = `🎙️ ${data.voice}`; }
+        showToast(gender === "female" ? `Female avatar + voice lock চালু (${data.voice || "Aoede"})` : gender === "male" ? `Male avatar + voice lock চালু (${data.voice || "Fenrir"})` : "Orb mode — designated voice থাকবে");
       } catch (_) {}
     });
   });
@@ -1608,6 +1623,7 @@
           currentTtsModel = data.model || ttsModelSelect.value;
           currentTtsVoice = data.voice || draftTtsVoice;
           if (voiceBadge) voiceBadge.textContent = `🎙️ ${currentTtsVoice}`;
+          syncAvatarToVoiceGender(currentTtsVoice);
           JarvisSfx.playUplinkConfirm(); soulOverlay.hidden = true; showToast(`ভয়েস সেভ হয়েছে: ${currentTtsVoice}`); scheduleMicRestart(240);
         } else { if (voiceStatus) { voiceStatus.style.color = "var(--bad)"; voiceStatus.textContent = data.error || "সেভ হয়নি।"; } }
       } catch (_) { if (voiceStatus) { voiceStatus.style.color = "var(--bad)"; voiceStatus.textContent = "সার্ভার সংযোগ বিচ্ছিন্ন।"; } }
@@ -1690,6 +1706,19 @@
     }[tag] || tag));
   }
 
+  const ACK_LINES = [
+    "Mubarak Sir, শুনেছি — এখনই দেখছি।",
+    "জি Sir, কাজ শুরু করে দিলাম।",
+    "শুনেছি Mubarak Sir, এখনই কাজ শুরু করছি…",
+    "ঠিক আছে Sir, লেগে পড়লাম।",
+  ];
+  let ackLineIdx = 0;
+  function pickAckLine() {
+    const line = ACK_LINES[ackLineIdx % ACK_LINES.length];
+    ackLineIdx += 1;
+    return line;
+  }
+
   composer.addEventListener("submit", async (e) => {
     e.preventDefault();
     stopSpeaking();
@@ -1703,11 +1732,11 @@
     const wasBusy = isBusy;
     if (wasBusy) {
       pill.className = "pill THINKING"; pillText.textContent = "শুনেছি Sir — কাজ থামানো/যোগ করা হচ্ছে…";
-      transcriptOmni.textContent = "Mubarak Sir, শুনেছি — এখনই দেখছি।";
+      transcriptOmni.textContent = pickAckLine();
     } else {
       // Instant acknowledgement on screen — no waiting for the server round-trip.
       pill.className = "pill THINKING"; pillText.textContent = "শুনেছি — কাজ শুরু করছি…";
-      transcriptOmni.textContent = "শুনেছি Mubarak Sir, এখনই কাজ শুরু করছি…";
+      transcriptOmni.textContent = pickAckLine();
       isBusy = true; pauseListeningForSystem();
     }
 
@@ -2561,6 +2590,9 @@
           if (!isRemote && typeof d.float === "boolean") applyFloatUiState(d.float, d.topmost);
         } else if (ev === "remote") {
           if (!isRemote && !settingOverlay.hidden) renderRemoteInfo(d);
+        } else if (ev === "persona") {
+          if (d.voice) { currentTtsVoice = d.voice; if (voiceBadge) voiceBadge.textContent = `🎙️ ${d.voice}`; syncAvatarToVoiceGender(d.voice); }
+          syncAvatarToPersona(d.gender);
         } else if (ev === "voice") {
           if (d.model) currentTtsModel = d.model;
           if (d.voice) { currentTtsVoice = d.voice; if (voiceBadge) voiceBadge.textContent = `🎙️ ${currentTtsVoice}`; }
@@ -2663,6 +2695,7 @@
       if (!isRemote && !snap.has_key) openSettingModal();
       if (snap.tts_model) currentTtsModel = snap.tts_model;
       if (snap.tts_voice) { currentTtsVoice = snap.tts_voice; if (voiceBadge) voiceBadge.textContent = `🎙️ ${currentTtsVoice}`; }
+      if (snap.persona_gender) syncAvatarToPersona(snap.persona_gender);
       if (snap.startup_settings) syncStartupSettings(snap.startup_settings);
       if (snap.startup_brief) renderStartupBrief(snap.startup_brief, { speak: true });
 

@@ -13,6 +13,7 @@ from collections import deque
 
 from . import agents
 from . import task_memory
+from . import research
 from . import apps as appmod
 from . import config
 from .control import PCController, is_dangerous
@@ -68,6 +69,9 @@ NEVER-REFUSE & ACT-INSTANTLY RULE (ABSOLUTE, both modes):
   * If Sir says keep going AND also do another ("এটাও করো") — finish the current goal first, then the queued one.
   * If Sir answers your question or adds a note — use it in the very next step and keep going.
 - ASK_USER RULE: Only when you are genuinely blocked by missing information that only Sir knows (which contact/file/person exactly), after a genuine try, return {{"action":"ASK_USER","question":"one short Bangla question"}} — OMNI will ask Sir by voice and PAUSE until he answers, then continue with his answer in history. Never use ASK_USER for things visible on the screenshot, and never as a refusal.
+- BRAIN-FIRST RULE (understand before acting, ABSOLUTE): NEVER blindly trust the surface words or a raw transcription. First infer what Sir MEANS from context — the KNOWN NAMES/PLACES/APPS memory lines in history, the open app and screenshot, and previous steps. Same-sounding words must be decided by meaning: a name Sir uses for a video or person (e.g. গোপাল ভাঁড়) must NOT be turned into a number (গোপাল 12), an app, or a place. Decide name-vs-number-vs-place-vs-app from the surrounding words. If a word could honestly mean TWO different things and acting on the wrong one would do the wrong thing, do NOT guess — use ASK_USER with ONE short Bangla question that names both meanings before acting on it.
+- RESEARCH-FIRST RULE (current facts, ABSOLUTE): For latest/current facts Sir cannot see on screen (today's news, prices, scores, rates, weather), use the RESEARCH FINDINGS injected in history. Cite the source of every fact in your reply ("বিবিসি বাংলা অনুযায়ী..."), keep clearly separate what is NEW from what is OLD/previously known, and if the findings are empty or do not contain Sir's fact, honestly say you did not find it (পাইনি) — NEVER invent a headline, price or fact.
+- UNIQUE-SPEECH RULE: OMNI never loops the same spoken line. History may contain RECENT OMNI LINES you already said — never repeat them word-for-word; say the same meaning freshly in different words, warm and short.
 """
 
 SYSTEM_PROMPT = """STRICT IDENTITY & PERSONA:
@@ -106,6 +110,38 @@ Speed & anti-loop rules:
 - For single-step commands like "scroll down", "স্ক্রোল ডাউন করো", "scroll up", "volume up", "mute", or "open X": perform that action ONCE, and as soon as PREVIOUS STEPS confirms it succeeded, IMMEDIATELY return DONE! NEVER repeat SCROLL or the same action twice for a single request.
 - Use OPEN_APP / OPEN_URL / KEY directly instead of unnecessary clicks.
 - For simple questions or conversation, immediately return DONE with a crisp 1-sentence reply."""
+
+_REMEMBER_RE = re.compile(r"(?:মনে\s*রাখো|মনে\s*রেখো|remember)\s*[:,-]?\s*([^\n.!?]{2,60})", re.I)
+_CORRECT_RE = re.compile(r"(?:না|আসলে|ভুলটা|actually)\s*,?\s*([^.!?\n]{2,48}?)\s+(?:হবে|বোঝায়|মানে)", re.I)
+
+
+def learn_entities_from_text(text: str, memory) -> int:
+    """Learn named things Sir explicitly teaches or corrects ('মনে রাখো ...',
+    'না, গোপাল ভাঁড় হবে') into Task Memory entities, so the brain reads the
+    same meaning next time instead of mishearing it again. Returns count."""
+    raw = str(text or "")
+    if memory is None or not raw.strip():
+        return 0
+    learned = 0
+    for m in _REMEMBER_RE.finditer(raw):
+        name = re.sub(r"\s+", " ", m.group(1)).strip(" ,.-")
+        if len(name) >= 2:
+            try:
+                if memory.remember_entity("note", name, raw[:160]):
+                    learned += 1
+            except Exception:
+                pass
+    for m in _CORRECT_RE.finditer(raw):
+        name = re.sub(r"\s+", " ", m.group(1)).strip(" ,.-")
+        name = re.sub(r"^(এটা|ওটা|সেটা|it's)\s+", "", name, flags=re.I).strip()
+        if len(name) >= 2:
+            try:
+                if memory.remember_entity("name", name, f"Sir clarified: {raw[:120]}"):
+                    learned += 1
+            except Exception:
+                pass
+    return learned
+
 
 _TLS_LOCAL = threading.local()
 
@@ -738,6 +774,10 @@ class Orchestrator:
         STATE.set_squad("NEXUS_PLANNER", "ASKING")
         STATE.set_live_activity(f"Sir-কে জিজ্ঞাসা করছি: {question[:80]}")
         STATE.log("ASK", question)
+        try:
+            task_memory.MEMORY.record_spoken(question)
+        except Exception:
+            pass
         if self.tts_fn and config.api_key() and not self._cancel.is_set():
             def voice() -> None:
                 try:
@@ -796,8 +836,35 @@ class Orchestrator:
         bp["current"] = idx
         STATE.set_blueprint(bp)
 
+    def _vary_reply(self, reply: str) -> str:
+        """Unique-speech guard: if this exact line was just spoken, say it
+        freshly with a rotating closer instead of looping word-for-word."""
+        text = str(reply or "").strip()
+        if not text:
+            return text
+
+        def _norm(s) -> str:
+            return re.sub(r"\s+", " ", str(s or "").lower()).strip(" \u0980-\u09FFa-z.!?\" '") if False else re.sub(r"[^0-9a-z\u0980-\u09FF]+", "", str(s or "").lower())
+
+        try:
+            recent = task_memory.MEMORY.recent_spoken(4)
+        except Exception:
+            recent = []
+        if any(_norm(text) == _norm(r) for r in recent):
+            closers = [" আর কিছু লাগলে বলুন Sir।", " — তৈরি আছি, Sir।", " এই নিয়ে চিন্তা নেই।", " নতুন কাজের জন্য প্রস্তুত আছি।"]
+            closer = closers[len(recent) % len(closers)]
+            if text.endswith("?"):
+                return text + closer
+            return text.rstrip("।.!? ") + "।" + closer
+        return text
+
     def _finish(self, reply: str) -> None:
         """Show the text at once; generate the voice in the background."""
+        reply = self._vary_reply(reply)
+        try:
+            task_memory.MEMORY.record_spoken(reply)
+        except Exception:
+            pass
         speak = bool(self.tts_fn and config.api_key() and not self._cancel.is_set())
         msg_id = uuid.uuid4().hex[:8]
         entry = {
@@ -844,9 +911,16 @@ class Orchestrator:
         if not (self.tts_fn and config.api_key() and not self._cancel.is_set()):
             return
 
+        _acks = ["হ্যাঁ Mubarak Sir, এখনই করছি।", "জি Sir, শুরু করে দিলাম।", "ঠিক আছে Sir, এখনই দেখছি।", "হয়ে যাবে Sir, কাজে লেগে পড়লাম।"]
+        try:
+            _ack_text = _acks[len(task_memory.MEMORY.recent_spoken(24)) % len(_acks)]
+            task_memory.MEMORY.record_spoken(_ack_text)
+        except Exception:
+            _ack_text = _acks[int(time.time()) % len(_acks)]
+
         def voice() -> None:
             try:
-                audio_id = self.tts_fn("হ্যাঁ Mubarak Sir, এখনই করছি।")
+                audio_id = self.tts_fn(_ack_text)
             except Exception:
                 audio_id = None
             if audio_id and not self._cancel.is_set():
@@ -865,6 +939,10 @@ class Orchestrator:
         self._cancel.clear()
         blueprint: dict | None = None
         STATE.add_chat("user", goal)
+        try:
+            learn_entities_from_text(goal, task_memory.MEMORY)
+        except Exception:
+            pass
         STATE.log("GOAL", f"[{mode}] {goal}")
         self._ack_start()
         # Blueprint phase (AGENT mode): Planner Agent makes the real plan
@@ -899,6 +977,29 @@ class Orchestrator:
                     f"{l.get('error', '')} -> fix: {l.get('fix', '')}" for l in _lessons if l.get("error"))
                 if _lesson_text:
                     history.append("MEMORY LESSONS from past tasks (avoid repeating these mistakes): " + _lesson_text)
+        except Exception:
+            pass
+        try:
+            _entities_text = task_memory.MEMORY.entities_text(12)
+            if _entities_text:
+                history.append("KNOWN NAMES/PLACES/APPS Sir has taught (prefer these meanings): " + _entities_text)
+        except Exception:
+            pass
+        try:
+            _spoken_recent = task_memory.MEMORY.recent_spoken(4)
+            if _spoken_recent:
+                history.append("RECENT OMNI LINES already said (never repeat word-for-word; say it freshly): " + " | ".join(_spoken_recent))
+        except Exception:
+            pass
+        try:
+            if research.looks_like_research(goal):
+                _findings = research.research(goal, 5)
+                _findings_text = research.format_findings(_findings)
+                if _findings_text:
+                    history.append("RESEARCH FINDINGS (live web facts — cite the source for every fact, clearly separate NEW from OLD info, and if Sir's fact is not in here say you didn't find it): " + _findings_text)
+                    STATE.log("RESEARCH", f"{len(_findings)} findings for: {goal[:60]}")
+                else:
+                    history.append("RESEARCH FINDINGS: none found for this query — tell Sir honestly that you didn't find it (পাইনি); never invent facts.")
         except Exception:
             pass
         recent: list[tuple[str, int]] = []
@@ -1029,6 +1130,11 @@ class Orchestrator:
                         final_reply = question
                         break
                     history.append(f"ASKED MUBARAK SIR: {question} -> ANSWER: {answer}")
+                    try:
+                        if str(answer).strip():
+                            task_memory.MEMORY.remember_entity("name", str(answer).strip()[:48], f"clarified during: {goal[:100]}")
+                    except Exception:
+                        pass
                     STATE.set_live_activity(f"Sir উত্তর দিয়েছেন: {answer[:70]} — এগিয়ে যাচ্ছি", step=step)
                     continue
 

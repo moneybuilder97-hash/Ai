@@ -165,3 +165,60 @@ def save_startup_settings(brief: bool | None = None, news: bool | None = None) -
     if news is not None:
         _set_env_var("OMNI_STARTUP_NEWS", "1" if news else "0")
     return startup_settings()
+
+
+# ---- Phase 8 voice-gender lock (Avatar + Soul + Voice move together) ----
+PERSONA_GENDERS = ("female", "male", "orb")
+_DEFAULT_VOICE_BY_GENDER = {"female": "Aoede", "male": "Fenrir"}
+
+
+def normalize_persona_gender(value: str | None) -> str:
+    g = str(value or "").strip().lower()
+    if g in ("aria", "f", "woman"):
+        return "female"
+    if g in ("archer", "m", "man"):
+        return "male"
+    return g if g in PERSONA_GENDERS else "orb"
+
+
+def voice_gender(name: str | None) -> str:
+    """'female' / 'male' for a prebuilt Gemini voice name, '' when unknown."""
+    want = str(name or "").strip().lower()
+    if not want:
+        return ""
+    for v in GEMINI_PREBUILT_VOICES:
+        if str(v.get("name", "")).lower() == want:
+            return str(v.get("gender", "")).strip().lower()
+    return ""
+
+
+def default_voice_for_gender(gender: str | None) -> str:
+    return _DEFAULT_VOICE_BY_GENDER.get(normalize_persona_gender(gender), "")
+
+
+def ensure_gender_voice(voice: str | None, gender: str | None) -> str:
+    """The lock: female persona always speaks with a female voice, male with
+    a male voice, orb keeps its designated (currently saved) voice. A wrong
+    gender is corrected to that gender's designated default."""
+    g = normalize_persona_gender(gender)
+    current = str(voice or "").strip() or tts_voice()
+    if g == "orb":
+        return current
+    if voice_gender(current) == g:
+        return current
+    return _DEFAULT_VOICE_BY_GENDER[g]
+
+
+def persona_gender() -> str:
+    return normalize_persona_gender(get("OMNI_PERSONA_GENDER", "orb"))
+
+
+def save_persona_gender(gender: str) -> str:
+    g = normalize_persona_gender(gender)
+    _set_env_var("OMNI_PERSONA_GENDER", g)
+    return g
+
+
+def resolve_speech_voice(voice: str | None = None) -> str:
+    """What the server must actually speak with right now."""
+    return ensure_gender_voice(voice if voice is not None else tts_voice(), persona_gender())

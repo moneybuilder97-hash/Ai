@@ -552,6 +552,14 @@ def synthesize_gemini_tts(
     base = config.get("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com").rstrip("/")
     chosen_model = (model or config.tts_model()).removeprefix("models/").strip()
     chosen_voice = (voice or config.tts_voice()).strip() or "Fenrir"
+    _requested_voice = chosen_voice
+    chosen_voice = config.resolve_speech_voice(chosen_voice)
+    if chosen_voice != _requested_voice:
+        try:
+            config.save_voice_settings(voice=chosen_voice)
+            STATE.log("VOICE", f"gender lock: {_requested_voice} -> {chosen_voice}")
+        except Exception:
+            pass
     chosen_style = (style or "warm, natural, human, clear and brisk").strip()
 
     ordered_models: list[str] = []
@@ -917,7 +925,8 @@ def make_handler(ctx: Ctx):
                     snap = STATE.snapshot()
                     snap["has_key"] = bool(config.api_key())
                     snap["tts_model"] = config.tts_model()
-                    snap["tts_voice"] = config.tts_voice()
+                    snap["tts_voice"] = config.resolve_speech_voice()
+                    snap["persona_gender"] = config.persona_gender()
                     snap["startup_settings"] = config.startup_settings()
                     snap["startup_brief"] = get_startup_brief()
                     snap["news"] = list(snap["startup_brief"].get("news") or [])
@@ -930,6 +939,7 @@ def make_handler(ctx: Ctx):
                         "voices": config.GEMINI_PREBUILT_VOICES,
                         "model": config.tts_model(),
                         "voice": config.tts_voice(),
+                        "persona_gender": config.persona_gender(),
                     })
                 if path == "/api/remote/info":
                     if not self._auth_local_only():
@@ -1147,6 +1157,26 @@ def make_handler(ctx: Ctx):
                 STATE.publish("startup_settings", saved)
                 return self._json({"ok": True, "settings": saved, "startup_brief": payload})
 
+            if path == "/api/persona":
+                raw_gender = str(data.get("gender", "") or "").strip().lower()
+                _aliases = {"female": "female", "aria": "female", "f": "female", "woman": "female",
+                            "male": "male", "archer": "male", "m": "male", "man": "male",
+                            "orb": "orb"}
+                gender = _aliases.get(raw_gender, "")
+                if not gender:
+                    return self._json({"ok": False, "error": "bad gender"}, 400)
+                _current_voice = config.tts_voice()
+                _corrected = config.ensure_gender_voice(_current_voice, gender)
+                config.save_persona_gender(gender)
+                if _corrected != _current_voice:
+                    config.save_voice_settings(voice=_corrected)
+                saved = {"gender": gender, "model": config.tts_model(), "voice": config.tts_voice()}
+                STATE.publish("persona", saved)
+                if saved["voice"] != _current_voice:
+                    STATE.publish("voice", {"model": saved["model"], "voice": saved["voice"]})
+                STATE.log("VOICE", f"Persona lock: {gender} -> {saved['voice']}")
+                return self._json({"ok": True, **saved})
+
             if path == "/api/voice":
                 model = data.get("model")
                 voice = data.get("voice")
@@ -1154,10 +1184,16 @@ def make_handler(ctx: Ctx):
                     model=str(model) if model is not None else None,
                     voice=str(voice) if voice is not None else None,
                 )
+                _persona = config.persona_gender()
+                if voice is not None:
+                    _vg = config.voice_gender(config.tts_voice())
+                    if _vg:
+                        _persona = config.save_persona_gender(_vg)
                 _LIVE_POOL.reset()
                 _LIVE_POOL.prewarm_async()
-                saved = {"model": config.tts_model(), "voice": config.tts_voice()}
+                saved = {"model": config.tts_model(), "voice": config.tts_voice(), "persona_gender": _persona}
                 STATE.publish("voice", saved)
+                STATE.publish("persona", {"gender": _persona, "model": saved["model"], "voice": saved["voice"]})
                 STATE.log("VOICE", f"Switched to {saved['model']} • {saved['voice']}")
                 return self._json({"ok": True, **saved})
 

@@ -41,7 +41,7 @@ class TaskMemory:
     def __init__(self, path: str | None = None) -> None:
         self.path = path or _default_path()
         self._lock = threading.RLock()
-        self._data: dict = {"tasks": [], "lessons": [], "entities": {}}
+        self._data: dict = {"tasks": [], "lessons": [], "entities": {}, "spoken": []}
         self._load()
 
     # -- persistence -------------------------------------------------------
@@ -56,6 +56,8 @@ class TaskMemory:
                     self._data["lessons"] = raw["lessons"][-50:]
                 if isinstance(raw.get("entities"), dict):
                     self._data["entities"] = raw["entities"]
+                if isinstance(raw.get("spoken"), list):
+                    self._data["spoken"] = [str(s) for s in raw["spoken"]][-30:]
         except Exception:
             pass  # missing/corrupt memory file -> start empty, never crash
 
@@ -149,6 +151,38 @@ class TaskMemory:
             bucket = self._data["entities"].get(str(kind or "").strip().lower()) or {}
             hit = bucket.get(str(name or "").strip().lower())
             return dict(hit) if hit else None
+
+    # -- spoken lines (unique speech: never loop the same line) -------------
+    def record_spoken(self, text: str) -> bool:
+        clean = re.sub(r"\s+", " ", str(text or "")).strip()[:220]
+        if not clean:
+            return False
+        with self._lock:
+            self._data["spoken"].append(clean)
+            self._data["spoken"] = self._data["spoken"][-30:]
+            return self._save()
+
+    def recent_spoken(self, limit: int = 5) -> list[str]:
+        with self._lock:
+            lines = list(self._data.get("spoken") or [])
+        return lines[-max(1, limit):]
+
+    def entities_text(self, limit: int = 12) -> str:
+        """One-line summary of everything Sir taught (names/places/apps/
+        notes) for injection into the brain's history."""
+        flat: list[tuple[int, str, dict]] = []
+        with self._lock:
+            for kind, bucket in (self._data.get("entities") or {}).items():
+                if isinstance(bucket, dict):
+                    for entry in bucket.values():
+                        if isinstance(entry, dict) and entry.get("name"):
+                            flat.append((int(entry.get("ts", 0) or 0), str(kind), entry))
+        flat.sort(key=lambda item: item[0], reverse=True)
+        parts = []
+        for _ts, kind, entry in flat[:max(1, limit)]:
+            note = str(entry.get("note", "") or "").strip()[:60]
+            parts.append(f"{entry['name']} ({kind})" + (f" — {note}" if note else ""))
+        return "; ".join(parts)[:700]
 
 
 MEMORY = TaskMemory()
