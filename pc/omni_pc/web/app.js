@@ -205,6 +205,7 @@
   let sharedAudioCtx = null;
   let sharedCompressor = null;
   let sharedNoiseBuf = null;
+  let pendingStartupSpeechText = "";
 
   function getOrCreateAudioCtx(allowEvenIfMuted = false) {
     if (isVoiceMuted && !allowEvenIfMuted) return null;
@@ -248,6 +249,11 @@
         const aid = pendingMobileAudioId;
         pendingMobileAudioId = null;
         playCachedAudio(aid);
+      }
+      if (pendingStartupSpeechText && !isVoiceMuted && !isBusy && !isSpeakingAudio) {
+        const txt = pendingStartupSpeechText;
+        pendingStartupSpeechText = "";
+        speakStartupText(txt);
       }
       return true;
     }
@@ -2324,6 +2330,165 @@
   }
   applyCinema();
 
+  // ---- STARTUP BRIEFING (Phase 7): reminder + top news, spoken after unlock ----
+  const startupBriefCard = document.getElementById("startupBriefCard");
+  const startupBriefTime = document.getElementById("startupBriefTime");
+  const startupReminderEl = document.getElementById("startupReminder");
+  const startupNewsListEl = document.getElementById("startupNewsList");
+  const startupNewsEmptyEl = document.getElementById("startupNewsEmpty");
+  const startupNewsLoadingEl = document.getElementById("startupNewsLoading");
+  const startupSpeakBtn = document.getElementById("startupSpeakBtn");
+  const startupBriefToggle = document.getElementById("startupBriefToggle");
+  const startupNewsToggle = document.getElementById("startupNewsToggle");
+  let currentStartupBrief = null;
+  let startupSpokenKey = "";
+
+  function syncStartupSettings(settings) {
+    if (!settings) return;
+    if (startupBriefToggle && settings.brief !== undefined) startupBriefToggle.value = settings.brief ? "on" : "off";
+    if (startupNewsToggle && settings.news !== undefined) startupNewsToggle.value = settings.news ? "on" : "off";
+  }
+
+  function queueStartupSpeech(text) {
+    const clean = cleanTextForSpeech(text);
+    if (!clean || isVoiceMuted) return;
+    pendingStartupSpeechText = clean;
+    const c = getOrCreateAudioCtx(false);
+    if (!c) return;
+    if (c.state === "running") {
+      pendingStartupSpeechText = "";
+      speakStartupText(clean);
+    } else if (c.state === "suspended") {
+      c.resume().then(() => {
+        if (c.state === "running" && pendingStartupSpeechText === clean) {
+          pendingStartupSpeechText = "";
+          speakStartupText(clean);
+        }
+      }).catch(() => {});
+    }
+  }
+
+  async function speakStartupText(rawText) {
+    const text = cleanTextForSpeech(rawText);
+    if (!text || isVoiceMuted || !token) return false;
+    if (isBusy || isSpeakingAudio) { pendingStartupSpeechText = text; return false; }
+    stopSpeaking();
+    isSpeakingAudio = true; window.__omniSpeaking = true; speakingStartedAt = performance.now(); pauseListeningForSystem();
+    const controller = new AbortController(); activeTtsAbort = controller;
+    const finish = () => {
+      if (activeAudioSource) { try { activeAudioSource.stop(); } catch (_) {} activeAudioSource = null; }
+      isSpeakingAudio = false; window.__omniSpeaking = false;
+      if (!isListening && !isBusy) { pill.className = "pill WAKE"; pillText.textContent = "Standby"; }
+      scheduleMicRestart(200);
+    };
+    try {
+      const res = await fetch("/api/tts", {
+        method: "POST", headers: getHeaders(true),
+        body: JSON.stringify({ text, model: currentTtsModel, voice: currentTtsVoice }),
+        signal: controller.signal
+      });
+      if (!res.ok) throw new Error("TTS failed");
+      const arrBuf = await res.arrayBuffer();
+      if (controller.signal.aborted) return false;
+      const ctx = getOrCreateAudioCtx(false);
+      if (!ctx) { pendingStartupSpeechText = text; finish(); return false; }
+      if (ctx.state === "suspended") { try { await ctx.resume(); } catch (_) {} }
+      if (ctx.state !== "running") { pendingStartupSpeechText = text; finish(); return false; }
+      const decoded = await ctx.decodeAudioData(arrBuf.slice(0));
+      if (controller.signal.aborted) return false;
+      const src = ctx.createBufferSource();
+      src.buffer = decoded; connectLipSyncAnalyser(ctx, src);
+      activeAudioSource = src;
+      speakingStartedAt = performance.now();
+      JarvisSfx.playVoiceComm();
+      pill.className = "pill SPEAKING"; pillText.textContent = `Speaking (${currentTtsVoice})`;
+      src.onended = finish;
+      src.start(0);
+      return true;
+    } catch (_) {
+      if (!controller.signal.aborted) pendingStartupSpeechText = text;
+      finish();
+      return false;
+    } finally {
+      if (activeTtsAbort === controller && !activeAudioSource) activeTtsAbort = null;
+    }
+  }
+
+  function renderStartupBrief(brief, opts) {
+    const speak = !opts || opts.speak !== false;
+    currentStartupBrief = brief || null;
+    if (brief && brief.settings) syncStartupSettings(brief.settings);
+    if (!startupBriefCard) return;
+    const items = (brief && brief.news) || [];
+    const hasText = Boolean(brief && (brief.reminder || items.length || brief.speech_text));
+    if (!brief || brief.enabled === false || !hasText) {
+      startupBriefCard.hidden = true;
+      if (brief && brief.enabled === false) pendingStartupSpeechText = "";
+      return;
+    }
+    startupBriefCard.hidden = false;
+    if (startupBriefTime) startupBriefTime.textContent = brief.generated_at ? `আজ ${brief.generated_at}` : "";
+    if (startupReminderEl) startupReminderEl.textContent = brief.reminder || "";
+    if (startupNewsListEl) {
+      startupNewsListEl.innerHTML = "";
+      items.forEach((item) => {
+        const li = document.createElement("li");
+        const title = String(item.title || "").trim();
+        if (!title) return;
+        if (item.link) {
+          const a = document.createElement("a");
+          a.href = item.link; a.target = "_blank"; a.rel = "noopener noreferrer";
+          a.textContent = title;
+          li.appendChild(a);
+        } else {
+          li.textContent = title;
+        }
+        if (item.source) {
+          const s = document.createElement("span");
+          s.className = "news-source"; s.textContent = item.source;
+          li.appendChild(s);
+        }
+        startupNewsListEl.appendChild(li);
+      });
+    }
+    const newsEnabled = !(brief.settings && brief.settings.news === false);
+    if (startupNewsLoadingEl) startupNewsLoadingEl.hidden = brief.complete !== false;
+    if (startupNewsEmptyEl) startupNewsEmptyEl.hidden = items.length > 0 || brief.complete === false || !newsEnabled;
+    const speech = brief.speech_text || "";
+    const key = brief.id || speech;
+    if (speech && brief.complete !== false && key && key !== startupSpokenKey) {
+      startupSpokenKey = key;
+      if (speak) queueStartupSpeech(speech);
+    }
+  }
+
+  if (startupSpeakBtn) startupSpeakBtn.addEventListener("click", async () => {
+    const text = currentStartupBrief && currentStartupBrief.speech_text;
+    if (!text) { showToast("শোনার মতো startup brief নেই।"); return; }
+    if (isVoiceMuted) { showToast("ভয়েস mute আছে — 🔊 বাটনে চালু করুন।"); return; }
+    const ok = await unlockAudioEngine();
+    if (ok) { pendingStartupSpeechText = ""; speakStartupText(text); }
+    else { pendingStartupSpeechText = cleanTextForSpeech(text); showToast("Browser sound unlock হয়নি — একবার tap করুন।"); }
+  });
+
+  async function saveStartupSettingsFromUi() {
+    const brief = startupBriefToggle ? startupBriefToggle.value === "on" : true;
+    const newsOn = startupNewsToggle ? startupNewsToggle.value === "on" : true;
+    try {
+      const res = await fetch("/api/startup-settings", {
+        method: "POST", headers: getHeaders(true),
+        body: JSON.stringify({ brief, news: newsOn })
+      });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const d = await res.json();
+      syncStartupSettings(d.settings);
+      if (d.startup_brief) renderStartupBrief(d.startup_brief, { speak: false });
+      showToast(brief ? "Startup briefing চালু।" : "Startup briefing বন্ধ।");
+    } catch (_) { showToast("Startup setting save হয়নি।"); }
+  }
+  if (startupBriefToggle) startupBriefToggle.addEventListener("change", saveStartupSettingsFromUi);
+  if (startupNewsToggle) startupNewsToggle.addEventListener("change", saveStartupSettingsFromUi);
+
   function renderQueue(queue) {
     const items = Array.isArray(queue) ? queue : [];
     const label = items.length ? `⏳ কিউতে বাকি: ${items.join(" • ")}` : "";
@@ -2438,6 +2603,8 @@
         else if (ev === "ask_done") { if (input) input.placeholder = "Command OMNI PC (মুখে বলুন বা লিখুন)..."; clearMeeting(); }
         else if (ev === "approval") { showApproval(d); }
         else if (ev === "approval_done") { approveOverlay.hidden = true; if (!isBusy && !isSpeakingAudio) scheduleMicRestart(200); }
+        else if (ev === "startup_settings") { syncStartupSettings(d); }
+        else if (ev === "startup_brief") { renderStartupBrief(d, { speak: true }); }
         else if (ev === "agent_activity") { archOnAgentActivity(d); }
         else if (ev === "need_key") { if (!isRemote) openSettingModal(); }
       } catch (_) {}
@@ -2472,6 +2639,7 @@
       if (snap.blueprint) renderBlueprint(snap.blueprint, snap.work_queue);
       try { archApplySnapshot(snap); } catch (_) {}
       if (snap.live_activity) renderLive(snap.live_activity);
+      if (snap.startup_brief) renderStartupBrief(snap.startup_brief, { speak: false });
       if (Array.isArray(snap.chat)) {
         snap.chat.forEach((c) => {
           if (!seenChat.has(chatKey(c))) {
@@ -2495,6 +2663,8 @@
       if (!isRemote && !snap.has_key) openSettingModal();
       if (snap.tts_model) currentTtsModel = snap.tts_model;
       if (snap.tts_voice) { currentTtsVoice = snap.tts_voice; if (voiceBadge) voiceBadge.textContent = `🎙️ ${currentTtsVoice}`; }
+      if (snap.startup_settings) syncStartupSettings(snap.startup_settings);
+      if (snap.startup_brief) renderStartupBrief(snap.startup_brief, { speak: true });
 
       isBusy = Boolean(snap.busy);
       pill.className = `pill ${snap.visual || "WAKE"}`; pillText.textContent = snap.note || "Standby";

@@ -62,6 +62,9 @@ def main() -> None:
     STATE.has_key = bool(config.api_key())
     port = int(os.environ.get("OMNI_PORT", "0"))
     srv = server.start(ctx, port)
+    # Phase 7: prepare the spoken startup brief (Task Memory reminder +
+    # top news) in the background; the HUD shows it the moment it loads.
+    server.ensure_startup_brief_async()
     url = f"http://127.0.0.1:{ctx.port}/?token={server.TOKEN}"
     print("=" * 60)
     print("  OMNI PC DESKTOP AGENT ONLINE — Full Screen Mode")

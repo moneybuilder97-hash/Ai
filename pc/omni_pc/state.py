@@ -49,6 +49,9 @@ class RuntimeState:
         # Phase 2 multi-agent activity: role id -> {status, task} for the
         # 9-agent team (PLANNER/TASK_DIVIDER/workers/CHECKER/MEMORY_AGENT).
         self.agent_activity: dict = {}
+        # Phase 7 startup brief: reminder + top headlines, built once at
+        # launch by the server and pushed to the HUD over SSE/snapshot.
+        self.startup_brief: dict = {}
 
     def snapshot(self) -> dict:
         with self._lock:
@@ -70,6 +73,7 @@ class RuntimeState:
                 "live_activity": dict(self.live_activity),
                 "ask_pending": copy.deepcopy(self.ask_pending),
                 "agent_activity": copy.deepcopy(self.agent_activity),
+                "startup_brief": copy.deepcopy(self.startup_brief),
             }
 
     def subscribe(self) -> queue.Queue:
@@ -158,6 +162,11 @@ class RuntimeState:
             }
         self.publish("live", dict(self.live_activity))
         self._write_live_status_file()
+
+    def set_startup_brief(self, payload: dict | None) -> None:
+        with self._lock:
+            self.startup_brief = copy.deepcopy(payload or {})
+        self.publish("startup_brief", copy.deepcopy(self.startup_brief))
 
     def set_ask_pending(self, payload: dict | None) -> None:
         with self._lock:

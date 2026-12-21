@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import http.client
 import json
 import mimetypes
@@ -25,11 +26,12 @@ from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
-from . import config, telemetry
+from . import config, news, telemetry
 from .agent import Orchestrator
 from .control import PCController, is_dangerous
 from .remote import RemoteManager, render_qr_svg
 from .state import MODES, STATE
+from .task_memory import MEMORY
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 TOKEN = secrets.token_urlsafe(24)
@@ -662,6 +664,148 @@ def transcribe_audio(audio_bytes: bytes, mime: str) -> str:
     raise RuntimeError(last_err)
 
 
+# ---- Phase 7 startup brief (Task Memory reminder + top news) ----
+_STARTUP_LOCK = threading.RLock()
+_STARTUP_CACHE: dict | None = None
+_STARTUP_THREAD: threading.Thread | None = None
+
+
+def _startup_setting_value(value, default=None):
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        return value.strip().lower() not in ("0", "off", "no", "false", "disabled", "disable")
+    return default
+
+
+def _startup_reminder(task: dict) -> str:
+    if not task:
+        return ""
+    goal = re.sub(r"\s+", " ", str(task.get("goal", "") or "")).strip()[:160]
+    if not goal:
+        return ""
+    detail = re.sub(r"\s+", " ", str(task.get("error", "") or task.get("result", "") or "")).strip()[:160]
+    status = str(task.get("status", "") or "").lower()
+    if status == "failed":
+        why = f" শেষবার সেখানে আটকে গিয়েছিলাম: {detail}।" if detail else "।"
+        return f"আগের অসমাপ্ত কাজ: {goal}{why} চাইলে এখান থেকে আবার শুরু করতে পারি।"
+    if status == "stopped":
+        return f"শেষবার কাজটা মাঝপথে থেমে গিয়েছিল: {goal}। চাইলে এখান থেকে আবার শুরু করতে পারি।"
+    return f"আগের কাজের প্রসঙ্গে: {goal}।"
+
+
+def build_startup_brief(include_news: bool = True, complete: bool = True) -> dict:
+    """Reminder-only when include_news is False (fast path for /api/state);
+    the background refresh rebuilds it complete with real fetched headlines."""
+    settings = config.startup_settings()
+    generated_at = time.strftime("%H:%M:%S")
+    if not settings.get("brief"):
+        return {"id": "disabled", "enabled": False, "complete": True, "reminder": "",
+                "speech_text": "", "news": [], "settings": settings, "generated_at": generated_at}
+    try:
+        task = MEMORY.last_unfinished() or {}
+    except Exception:
+        task = {}
+    reminder = _startup_reminder(task)
+    items: list[dict] = []
+    if settings.get("news") and include_news:
+        try:
+            raw_items = news.fetch_top_news(5) or []
+        except Exception:
+            raw_items = []
+        for it in raw_items[:5]:
+            if not isinstance(it, dict):
+                continue
+            title = re.sub(r"\s+", " ", str(it.get("title", "") or "")).strip()
+            if title:
+                items.append({
+                    "title": title[:220],
+                    "source": str(it.get("source", "") or "সংবাদ মাধ্যম")[:60],
+                    "link": str(it.get("link", "") or "")[:400],
+                    "published": str(it.get("published", "") or "")[:60],
+                    "summary": str(it.get("summary", "") or "")[:180],
+                })
+    parts = ["মুবারক Sir, Omni হাজির।"]
+    if reminder:
+        parts.append(reminder)
+    if settings.get("news"):
+        if items:
+            lines = []
+            for idx, it in enumerate(items, 1):
+                lines.append(f"{idx}. {it['title']} ({it['source']})")
+            parts.append("সর্বশেষ খবরের শিরোনাম: " + "। ".join(lines) + "।")
+            parts.append("চাইলে কোনো খবরের বিস্তারিত পড়ে শোনাতে পারি।")
+        elif complete:
+            parts.append("এই মুহূর্তে নতুন খবর পাইনি।")
+    speech = " ".join(parts)
+    brief_id = hashlib.sha1((speech + "|" + generated_at).encode("utf-8", "ignore")).hexdigest()[:12]
+    return {"id": brief_id, "enabled": True, "complete": bool(complete), "reminder": reminder,
+            "speech_text": speech, "news": items, "settings": settings, "generated_at": generated_at}
+
+
+def _startup_copy(payload: dict) -> dict:
+    out = dict(payload or {})
+    out["news"] = [dict(x) for x in (out.get("news") or [])]
+    out["settings"] = dict(out.get("settings") or {})
+    return out
+
+
+def get_startup_brief() -> dict:
+    global _STARTUP_CACHE
+    with _STARTUP_LOCK:
+        cached = _STARTUP_CACHE
+    if cached:
+        if not cached.get("complete"):
+            ensure_startup_brief_async()
+        return _startup_copy(cached)
+    settings = config.startup_settings()
+    payload = build_startup_brief(include_news=False, complete=not settings.get("news"))
+    with _STARTUP_LOCK:
+        if _STARTUP_CACHE is None:
+            _STARTUP_CACHE = payload
+        else:
+            payload = _STARTUP_CACHE
+    if settings.get("brief") and settings.get("news") and not payload.get("complete"):
+        ensure_startup_brief_async()
+    return _startup_copy(payload)
+
+
+def _refresh_startup_brief() -> dict:
+    global _STARTUP_CACHE, _STARTUP_THREAD
+    try:
+        payload = build_startup_brief(include_news=True, complete=True)
+    except Exception:
+        payload = {"id": "empty", "enabled": True, "complete": True, "reminder": "",
+                   "speech_text": "মুবারক Sir, Omni হাজির।", "news": [],
+                   "settings": config.startup_settings(), "generated_at": time.strftime("%H:%M:%S")}
+    with _STARTUP_LOCK:
+        _STARTUP_CACHE = payload
+        _STARTUP_THREAD = None
+    STATE.set_startup_brief(payload)
+    STATE.log("NEWS", f"Startup brief ready: {len(payload.get('news') or [])} headlines")
+    return payload
+
+
+def ensure_startup_brief_async() -> None:
+    """Kick off the (network) news fetch once, in the background, so launch
+    and /api/state never block on RSS. OMNI_SKIP_STARTUP_BRIEF=1 is a test
+    guard so unit tests never touch the real feeds."""
+    global _STARTUP_THREAD
+    if os.environ.get("OMNI_SKIP_STARTUP_BRIEF") == "1":
+        return
+    with _STARTUP_LOCK:
+        if _STARTUP_CACHE and _STARTUP_CACHE.get("complete"):
+            return
+        if _STARTUP_THREAD is not None and _STARTUP_THREAD.is_alive():
+            return
+        _STARTUP_THREAD = threading.Thread(target=_refresh_startup_brief, daemon=True, name="omni-startup-brief")
+        _STARTUP_THREAD.start()
+
+
 def make_handler(ctx: Ctx):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -774,6 +918,9 @@ def make_handler(ctx: Ctx):
                     snap["has_key"] = bool(config.api_key())
                     snap["tts_model"] = config.tts_model()
                     snap["tts_voice"] = config.tts_voice()
+                    snap["startup_settings"] = config.startup_settings()
+                    snap["startup_brief"] = get_startup_brief()
+                    snap["news"] = list(snap["startup_brief"].get("news") or [])
                     snap["is_remote"] = not self._is_local_client()
                     return self._json(snap)
                 if path == "/api/voices":
@@ -876,6 +1023,7 @@ def make_handler(ctx: Ctx):
             self.close_connection = True
 
         def do_POST(self):  # noqa: N802
+            global _STARTUP_CACHE, _STARTUP_THREAD
             path = urlparse(self.path).path
             if not self._host_ok():
                 return self._json({"error": "bad host"}, 403)
@@ -984,6 +1132,20 @@ def make_handler(ctx: Ctx):
                 except Exception as e:
                     STATE.log("ERROR", str(e))
                     return self._json({"ok": False, "error": str(e)})
+
+            if path == "/api/startup-settings":
+                if not self._is_local_client():
+                    return self._json({"ok": False, "error": "desktop only"}, 403)
+                brief_val = _startup_setting_value(data.get("brief"), None)
+                news_val = _startup_setting_value(data.get("news"), None)
+                saved = config.save_startup_settings(brief=brief_val, news=news_val)
+                with _STARTUP_LOCK:
+                    _STARTUP_CACHE = None
+                    _STARTUP_THREAD = None
+                payload = get_startup_brief()
+                STATE.set_startup_brief(payload)
+                STATE.publish("startup_settings", saved)
+                return self._json({"ok": True, "settings": saved, "startup_brief": payload})
 
             if path == "/api/voice":
                 model = data.get("model")
@@ -1097,6 +1259,7 @@ def start(ctx: Ctx, port: int = 0) -> ThreadingHTTPServer:
     REMOTE.set_port(ctx.port)
 
     _LIVE_POOL.prewarm_async()
+    ensure_startup_brief_async()
 
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv

@@ -136,3 +136,32 @@ def save_voice_settings(model: str | None = None, voice: str | None = None) -> N
         clean_voice = voice.strip()
         if clean_voice:
             _set_env_var("GEMINI_TTS_VOICE", clean_voice)
+
+
+def _bool_setting(name: str, default: bool = True) -> bool:
+    raw = get(name, "").strip().lower()
+    if not raw:
+        return default
+    if raw in ("0", "off", "no", "false", "disabled", "disable"):
+        return False
+    if raw in ("1", "on", "yes", "true", "enabled", "enable"):
+        return True
+    return default
+
+
+def startup_settings() -> dict:
+    """Phase 7: whether the startup spoken brief and its news section run.
+    Stored in .env (OMNI_STARTUP_BRIEF / OMNI_STARTUP_NEWS), editable in
+    Settings; both default ON."""
+    return {
+        "brief": _bool_setting("OMNI_STARTUP_BRIEF", True),
+        "news": _bool_setting("OMNI_STARTUP_NEWS", True),
+    }
+
+
+def save_startup_settings(brief: bool | None = None, news: bool | None = None) -> dict:
+    if brief is not None:
+        _set_env_var("OMNI_STARTUP_BRIEF", "1" if brief else "0")
+    if news is not None:
+        _set_env_var("OMNI_STARTUP_NEWS", "1" if news else "0")
+    return startup_settings()

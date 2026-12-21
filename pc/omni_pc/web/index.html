@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#040A0C">
 <title>OMNI PC — Autonomous Desktop Agent</title>
-<link rel="stylesheet" href="/style.css?v=20261221_10">
+<link rel="stylesheet" href="/style.css?v=20261221_11">
 </head>
 <body>
 <div id="phone">
@@ -94,6 +94,19 @@
             <p class="t-text" id="transcriptYou">Tap Mic or START AI...</p>
           </div>
         </div>
+      </div>
+
+      <!-- Startup Briefing: আগের কাজের স্মরণ + সর্বশেষ খবর (Phase 7) -->
+      <div class="card startup-card" id="startupBriefCard" hidden>
+        <div class="startup-head">
+          <span class="label">📰 OMNI BRIEFING</span>
+          <span class="startup-time" id="startupBriefTime"></span>
+        </div>
+        <p class="startup-reminder" id="startupReminder"></p>
+        <ol class="startup-news" id="startupNewsList"></ol>
+        <div class="remote-meta" id="startupNewsEmpty" hidden>এই মুহূর্তে নতুন খবর পাইনি।</div>
+        <div class="remote-meta" id="startupNewsLoading" hidden>সর্বশেষ খবর আসছে…</div>
+        <button class="btn ghost small-btn" id="startupSpeakBtn" type="button">🔊 আবার শুনুন</button>
       </div>
 
       <!-- Centerpiece Circuit-Linked Hologram Hub -->
@@ -399,6 +412,25 @@
           <div class="remote-meta">Cinema বন্ধ করলে zoom ও ভ্রমণ animation বন্ধ হবে (দুর্বল PC-র জন্য ভালো)। SFX volume 0 = silent। Omni কথা বলার সময় SFX আস্তে হয়ে যাবে।</div>
         </div>
 
+        <div style="margin-top:14px;border-top:1px solid var(--line);padding-top:12px">
+          <div class="label" style="margin-bottom:8px">🗣️ STARTUP BRIEFING &amp; 📰 LATEST NEWS</div>
+          <div class="url-row" style="margin-bottom:8px;align-items:center">
+            <span class="label dim">Startup Speech</span>
+            <select id="startupBriefToggle" class="select-box" style="max-width:170px">
+              <option value="on">ON (মনে করিয়ে শোনাবে)</option>
+              <option value="off">OFF (চুপচাপ শুরু)</option>
+            </select>
+          </div>
+          <div class="url-row" style="align-items:center">
+            <span class="label dim">Latest News</span>
+            <select id="startupNewsToggle" class="select-box" style="max-width:170px">
+              <option value="on">ON (শীর্ষ ৫ খবর)</option>
+              <option value="off">OFF (খবর নয়)</option>
+            </select>
+          </div>
+          <div class="remote-meta">চালু থাকলে Omni app খুললেই আগের অসমাপ্ত কাজ মনে করিয়ে দেবে, তারপর শীর্ষ ৫টি খবর বলবে আর পর্দায়ও দেখাবে। বন্ধ করলে startup-এ কিছুই বলবে না। Browser-এর sound unlock-এর পর কণ্ঠ শুরু হয় — লেখা সঙ্গে সঙ্গে দেখা যায়।</div>
+        </div>
+
 <div class="row" style="margin-top: 16px;">
         <button class="btn" id="settingCloseBtn" type="button">CLOSE</button>
       </div>
@@ -444,6 +476,6 @@
 </div>
 
 <script>window.__OMNI_TOKEN__ = "__OMNI_TOKEN__";</script>
-<script src="/app.js?v=20261221_10"></script>
+<script src="/app.js?v=20261221_11"></script>
 </body>
 </html>

@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
@@ -17,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 os.environ["OMNI_DRY_RUN"] = "1"
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from omni_pc import agent, agents, config, remote as remotemod, server, task_memory  # noqa: E402
+from omni_pc import agent, agents, config, news, remote as remotemod, server, task_memory  # noqa: E402
 from omni_pc.agent import Orchestrator, parse_action  # noqa: E402
 from omni_pc.control import PCController, is_dangerous, _bgra_to_png  # noqa: E402
 from omni_pc.state import STATE  # noqa: E402
@@ -83,6 +84,7 @@ class Base(unittest.TestCase):
         threading.Thread(target=cls.fake.serve_forever, daemon=True).start()
         os.environ["GEMINI_BASE_URL"] = f"http://127.0.0.1:{cls.fake.server_address[1]}"
         os.environ["GEMINI_API_KEY"] = "AIza" + "x" * 30
+        os.environ["OMNI_SKIP_STARTUP_BRIEF"] = "1"  # tests never fetch real RSS feeds
         cls.ctx = server.Ctx()
         cls.ctx.controller = PCController()
         cls.ctx.orch = Orchestrator(cls.ctx.controller)
@@ -600,6 +602,109 @@ class TestPhase6Mode(Base):
             self.assertIn(marker, css)
         js = self._read("app.js")
         for marker in ("placeArchStage", "applyModeUi", "archVisible"):
+            self.assertIn(marker, js)
+
+
+class TestPhase7StartupNews(Base):
+    """Phase 7: startup reminder speech + top-5 news (RSS, dedupe, settings)."""
+
+    def _read(self, rel):
+        import pathlib as _pl
+        return (_pl.Path(__file__).resolve().parent.parent / "omni_pc" / "web" / rel).read_text(encoding="utf-8")
+
+    def test_news_parser_dedupes_interleaves_and_remembers(self):
+        def rss(items):
+            body = "".join(
+                f"<item><title>{title}</title><link>{link}</link><description>x</description></item>"
+                for title, link in items)
+            return f'<?xml version="1.0"?><rss version="2.0"><channel>{body}</channel></rss>'
+
+        data = {
+            "bbc": rss([("খবর A", "https://example.com/a?utm=1"),
+                        ("খবর A-copy", "https://example.com/a"),
+                        ("খবর B", "https://example.com/b")]),
+            "prothom": rss([("খবর C", "https://example.com/c"),
+                            ("খবর A again", "https://example.com/a"),
+                            ("খবর D", "https://example.com/d")]),
+            "aj": rss([("খবর E", "https://example.com/e"),
+                       ("খবর F", "https://example.com/f")]),
+        }
+        feeds = [{"source": "বিবিসি বাংলা", "url": "bbc"},
+                 {"source": "প্রথম আলো", "url": "prothom"},
+                 {"source": "আল জাজিরা", "url": "aj"}]
+        with tempfile.TemporaryDirectory() as td:
+            seen_path = os.path.join(td, "seen.json")
+            first = news.fetch_top_news(4, feeds=feeds, seen_path=seen_path, fetcher=lambda u: data[u])
+            self.assertEqual([i["source"] for i in first],
+                             ["বিবিসি বাংলা", "প্রথম আলো", "আল জাজিরা", "বিবিসি বাংলা"])
+            self.assertEqual(first[0]["title"], "খবর A")  # duplicate link skipped
+            second = news.fetch_top_news(5, feeds=feeds, seen_path=seen_path, fetcher=lambda u: data[u])
+            first_keys = {news.news_key(i) for i in first}
+            self.assertTrue(second)
+            self.assertFalse(first_keys & {news.news_key(i) for i in second})  # no repeats
+
+    def test_startup_brief_reminder_and_news_speech(self):
+        fake_memory = mock.Mock()
+        fake_memory.last_unfinished.return_value = {
+            "goal": "youtube search করা", "status": "failed", "error": "window not found", "result": ""}
+        headlines = [{"title": "প্রথম খবর", "source": "বিবিসি বাংলা", "link": "https://example.com/1"},
+                     {"title": "Second headline", "source": "আল জাজিরা", "link": "https://example.com/2"}]
+        with mock.patch.dict(os.environ, {"OMNI_STARTUP_BRIEF": "1", "OMNI_STARTUP_NEWS": "1"}), \
+                mock.patch.object(server, "MEMORY", fake_memory), \
+                mock.patch.object(server.news, "fetch_top_news", return_value=headlines):
+            payload = server.build_startup_brief(include_news=True, complete=True)
+        self.assertTrue(payload["enabled"])
+        self.assertIn("youtube search করা", payload["reminder"])
+        self.assertEqual(len(payload["news"]), 2)
+        self.assertIn("প্রথম খবর", payload["speech_text"])
+        self.assertIn("বিবিসি বাংলা", payload["speech_text"])
+        with mock.patch.dict(os.environ, {"OMNI_STARTUP_BRIEF": "0", "OMNI_STARTUP_NEWS": "1"}), \
+                mock.patch.object(server, "MEMORY", fake_memory):
+            off = server.build_startup_brief(include_news=True, complete=True)
+        self.assertFalse(off["enabled"])
+        self.assertEqual(off["speech_text"], "")
+
+    def test_startup_settings_endpoint_controls_brief(self):
+        state = {"brief": True, "news": False}
+
+        def fake_settings():
+            return dict(state)
+
+        def fake_save(brief=None, news=None):
+            if brief is not None:
+                state["brief"] = brief
+            if news is not None:
+                state["news"] = news
+            return dict(state)
+
+        fake_memory = mock.Mock()
+        fake_memory.last_unfinished.return_value = None
+        with mock.patch.dict(os.environ, {"OMNI_STARTUP_BRIEF": "1", "OMNI_STARTUP_NEWS": "0"}), \
+                mock.patch.object(config, "startup_settings", side_effect=fake_settings), \
+                mock.patch.object(config, "save_startup_settings", side_effect=fake_save), \
+                mock.patch.object(server, "MEMORY", fake_memory), \
+                mock.patch.object(server, "_STARTUP_CACHE", None):
+            code, r = self.call("/api/state")
+            self.assertEqual(r["startup_settings"], {"brief": True, "news": False})
+            self.assertTrue(r["startup_brief"]["enabled"])
+            self.assertEqual(r["startup_brief"]["news"], [])
+            code, r = self.call("/api/startup-settings", {"brief": False, "news": False})
+            self.assertTrue(r["ok"])
+            self.assertFalse(r["settings"]["brief"])
+            self.assertFalse(r["startup_brief"]["enabled"])
+
+    def test_phase7_ui_static(self):
+        html = self._read("index.html")
+        for marker in ("startupBriefCard", "startupReminder", "startupNewsList",
+                       "startupSpeakBtn", "startupBriefToggle", "startupNewsToggle"):
+            self.assertIn(marker, html)
+        self.assertRegex(html, r"/app\.js\?v=\d+_\d+")
+        css = self._read("style.css")
+        for marker in (".startup-card", ".startup-news"):
+            self.assertIn(marker, css)
+        js = self._read("app.js")
+        for marker in ("renderStartupBrief", "speakStartupText", "pendingStartupSpeechText",
+                       "startup_brief", "startup-settings", "syncStartupSettings"):
             self.assertIn(marker, js)
 
 

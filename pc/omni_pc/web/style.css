@@ -476,3 +476,17 @@ body.mode-agent #archHomeSlot{display:block}
 .arch-home-slot{position:relative}
 .arch-home-head{text-align:center;font-family:Orbitron;font-size:10px;letter-spacing:.14em;color:var(--p);margin-bottom:2px}
 .arch-home-slot .arch-stage{height:300px;min-height:300px;flex:none;margin-top:0}
+
+/* ---- Phase 7: startup briefing (reminder + top news) ---- */
+.startup-card{padding:10px 12px;flex:none;border-color:color-mix(in srgb,var(--p) 45%,transparent)}
+.startup-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
+.startup-time{font-family:"JetBrains Mono",monospace;font-size:9.5px;color:var(--t3)}
+.startup-reminder{font-size:12.5px;line-height:1.4;color:var(--t1);margin:0 0 6px}
+.startup-reminder:empty{display:none}
+.startup-news{margin:0 0 8px 18px;padding:0;display:flex;flex-direction:column;gap:4px}
+.startup-news:empty{display:none}
+.startup-news li{font-size:12px;line-height:1.35;color:var(--t2)}
+.startup-news a{color:var(--p);text-decoration:none}
+.startup-news a:hover{text-decoration:underline}
+.startup-news .news-source{color:var(--t3);font-family:"JetBrains Mono",monospace;font-size:9.5px;margin-left:5px;white-space:nowrap}
+#phone.float-mode .startup-card{display:none}
