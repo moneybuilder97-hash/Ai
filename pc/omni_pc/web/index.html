@@ -354,6 +354,15 @@
               <div class="label dim">OUTSIDE ACCESS (MOBILE DATA &amp; MIC)</div>
               <div class="tunnel-status" id="tunnelStatusText">Local Wi-Fi Active</div>
               <button class="btn ghost big" id="toggleTunnelBtn" type="button" style="margin-top: 8px;">🌐 ENABLE OUTSIDE LINK (HTTPS)</button>
+              <div class="label dim" style="margin-top: 12px;">🔒 FIXED URL — OMNI-AI TUNNEL (সবসময় একই লিংক, কখনো বদলাবে না)</div>
+              <div class="remote-meta" id="fixedUrlText" style="margin: 4px 0 8px;">Fixed URL setup হয়নি — নিচে একবার setup করলেই প্রতি run-এ এই একই URL থাকবে।</div>
+              <input id="cfHostnameInput" type="text" placeholder="Custom host (optional) — e.g. omni.example.com" autocomplete="off" style="margin-bottom: 6px;">
+              <input id="cfAccountInput" type="text" placeholder="Cloudflare Account ID (auto-create এর জন্য)" autocomplete="off" style="margin-bottom: 6px;">
+              <input id="cfApiTokenInput" type="password" placeholder="Cloudflare API Token (auto-create)" autocomplete="off" style="margin-bottom: 6px;">
+              <input id="cfTunnelTokenInput" type="password" placeholder="অথবা Tunnel Token — Zero Trust dashboard থেকে" autocomplete="off" style="margin-bottom: 6px;">
+              <button class="btn big" id="cfSetupBtn" type="button">🔒 CREATE / SAVE FIXED URL</button>
+              <div class="err" id="cfSetupMsg" style="margin-top: 6px;"></div>
+              <div class="remote-meta">API Token: dash.cloudflare.com/profile/api-tokens (Zone/DNS + Tunnel edit). Token শুধু এই PC-তেই সেভ থাকে, কোথাও পাঠানো হয় না।</div>
             </div>
             <div class="remote-meta" id="remoteSessionsText">Connected phones: 0</div>
           </div>

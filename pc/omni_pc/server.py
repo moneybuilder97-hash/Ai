@@ -869,6 +869,25 @@ def make_handler(ctx: Ctx):
                     REMOTE.start_tunnel_async(lambda inf: STATE.publish("remote", inf))
                 return self._json(REMOTE.info())
 
+            if path == "/api/remote/tunnel-setup":
+                # One-time setup of the PERMANENT omni-ai named tunnel (same URL
+                # every run). Local desktop only — secrets never leave this PC.
+                if not self._auth_local_only():
+                    return self._json({"error": "desktop only"}, 403)
+                ok, msg = REMOTE.setup_fixed_tunnel(
+                    api_token=str(data.get("api_token", "")),
+                    account_id=str(data.get("account_id", "")),
+                    hostname=str(data.get("hostname", "")),
+                    tunnel_token=str(data.get("tunnel_token", "")),
+                )
+                info = REMOTE.info()
+                if ok:
+                    STATE.log("REMOTE", f"Fixed tunnel URL: {info.get('fixed_url')}")
+                    REMOTE.start_tunnel_async(lambda inf: STATE.publish("remote", inf))
+                    STATE.publish("remote", REMOTE.info())
+                return self._json({"ok": ok, "message": msg, "error": "" if ok else msg, **REMOTE.info()},
+                                  200 if ok else 400)
+
             if path == "/api/window/float":
                 if not self._auth_local_only():
                     return self._json({"error": "desktop only"}, 403)
@@ -1012,6 +1031,15 @@ def start(ctx: Ctx, port: int = 0) -> ThreadingHTTPServer:
         srv = ThreadingHTTPServer((BIND_HOST, 0), make_handler(ctx))
     ctx.port = srv.server_address[1]
     REMOTE.set_port(ctx.port)
+
+    # Fixed omni-ai tunnel: auto-start on every app run so the permanent URL
+    # (which never changes) is live as soon as OMNI starts — phone bookmarks,
+    # QR codes and pairs keep working across restarts.
+    try:
+        if REMOTE.fixed_configured():
+            REMOTE.start_tunnel_async(lambda inf: STATE.publish("remote", inf))
+    except Exception:
+        pass
 
     _LIVE_POOL.prewarm_async()
 
