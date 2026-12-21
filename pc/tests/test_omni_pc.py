@@ -570,6 +570,39 @@ class TestPhase5Ui(unittest.TestCase):
             self.assertIn(marker, js)
 
 
+class TestPhase6Mode(Base):
+    """Phase 6: Assistant/Agent separation + task continuity across mode switch."""
+
+    def _read(self, rel):
+        import pathlib as _pl
+        return (_pl.Path(__file__).resolve().parent.parent / "omni_pc" / "web" / rel).read_text(encoding="utf-8")
+
+    def test_mode_switch_keeps_running_task(self):
+        SCRIPT[:] = [{"action": "WAIT", "seconds": 8}] * 5
+        code, r = self.call("/api/command", {"text": "wait a lot", "mode": "AGENT"})
+        self.assertTrue(r["ok"])
+        time.sleep(0.5)
+        self.assertTrue(STATE.busy)
+        code, r = self.call("/api/mode", {"mode": "ASSISTANT"})
+        self.assertTrue(r["ok"])
+        self.assertEqual(STATE.mode, "ASSISTANT")
+        self.assertTrue(STATE.busy)  # switching mode must NOT kill the running task
+        self.call("/api/stop", {})
+        self.wait_idle(12)
+
+    def test_mode_separation_static(self):
+        self.assertIn("9-Agent", STATE.snapshot()["modes"]["AGENT"])
+        html = self._read("index.html")
+        self.assertIn("archHomeSlot", html)
+        css = self._read("style.css")
+        for marker in ("body.mode-assistant #cardSquad", "body.mode-assistant #archOverlay",
+                       "body.mode-agent #holoCircle", "body.mode-agent #archHomeSlot"):
+            self.assertIn(marker, css)
+        js = self._read("app.js")
+        for marker in ("placeArchStage", "applyModeUi", "archVisible"):
+            self.assertIn(marker, js)
+
+
 class TestPromptsAndSpeed(Base):
     def test_never_refuse_rule_in_both_modes(self):
         for mode, only_marker, other_marker in (

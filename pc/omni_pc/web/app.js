@@ -1934,17 +1934,18 @@
   }
 
   function renderModes(modes, active) {
-    const safeModes = modes || { ASSISTANT: "Voice & Smart PC Control", AGENT: "4-Agent Autonomous Squad" };
+    const safeModes = modes || { ASSISTANT: "Voice & Smart PC Control", AGENT: "9-Agent Autonomous Team" };
     if (!modesContainer) return;
     modesContainer.innerHTML = "";
     currentMode = (active && safeModes[active]) ? active : "ASSISTANT";
+    applyModeUi(currentMode);
     Object.keys(safeModes).forEach((key) => {
       const btn = document.createElement("button"); btn.type = "button"; btn.className = `mode ${key === currentMode ? "on" : ""}`;
-      btn.innerHTML = `<b>${key}</b><small>${key === "AGENT" ? "4-Agent Squad" : "Voice & PC Control"}</small>`;
+      btn.innerHTML = `<b>${key}</b><small>${key === "AGENT" ? "9-Agent Team" : "Voice & PC Control"}</small>`;
       btn.addEventListener("click", () => {
         JarvisSfx.playClickBlip();
         modesContainer.querySelectorAll(".mode").forEach((m) => m.classList.remove("on"));
-        btn.classList.add("on"); currentMode = key;
+        btn.classList.add("on"); currentMode = key; applyModeUi(key);
         fetch("/api/mode", { method: "POST", headers: getHeaders(true), body: JSON.stringify({ mode: key }) }).catch(() => {});
         showToast(key === "AGENT"
           ? "AGENT মোড — মাল্টি-স্টেপ কাজ নিজে নিজে করবে, Mubarak Sir।"
@@ -2099,8 +2100,7 @@
 
   function travelLight(fromId, toId, kind) {
     // kind: "go" (cyan outbound) | "return" (green) | "alert" (red)
-    const ov = document.getElementById("archOverlay");
-    if (!archStageEl || !ov || ov.hidden) return;
+    if (!archStageEl || !archVisible()) return;
     const a = archPos(fromId), b = archPos(toId);
     if (!a || !b) return;
     try { JarvisSfx.playTravelWhoosh(kind === "return"); } catch (_) {}
@@ -2139,8 +2139,49 @@
     if (archBubbleEl) archBubbleEl.hidden = true;
   }
 
+  function placeArchStage(mode) {
+    // Phase 6: ONE architecture stage, two homes. Agent Mode -> inline on the
+    // home screen (orb's place); Assistant Mode -> back inside the (hidden)
+    // overlay, so no agent UI can show there.
+    if (!archStageEl) return;
+    const slot = document.getElementById("archHomeSlot");
+    const hint = document.getElementById("archHint");
+    const wrap = hint ? hint.parentElement : null;
+    if (mode === "AGENT") {
+      buildArch();
+      if (slot) { slot.appendChild(archStageEl); slot.hidden = false; }
+    } else {
+      if (slot) slot.hidden = true;
+      if (wrap && archStageEl.parentElement !== wrap) wrap.insertBefore(archStageEl, hint);
+    }
+  }
+
+  function applyModeUi(mode) {
+    const m = mode === "AGENT" ? "AGENT" : "ASSISTANT";
+    document.body.classList.toggle("mode-agent", m === "AGENT");
+    document.body.classList.toggle("mode-assistant", m !== "AGENT");
+    placeArchStage(m);
+    if (m === "ASSISTANT") {
+      const ov = document.getElementById("archOverlay");
+      if (ov) ov.hidden = true;
+      clearMeeting();
+    }
+  }
+
+  function archVisible() {
+    const ov = document.getElementById("archOverlay");
+    if (ov && !ov.hidden) return true;
+    return currentMode === "AGENT";  // inline home stage in Agent Mode
+  }
+
   function openArch() {
     buildArch();
+    if (currentMode === "AGENT") {
+      // Architecture already lives on the home screen in Agent Mode.
+      placeArchStage("AGENT");
+      try { loadState(); } catch (_) {}
+      return;
+    }
     const ov = document.getElementById("archOverlay");
     if (ov) ov.hidden = false;
     try { loadState(); } catch (_) {}

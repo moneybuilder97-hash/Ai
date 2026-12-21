@@ -465,3 +465,14 @@ body.is-remote .mobile-only-msg{display:block!important}
 .cinema-intro{animation:cinemaZoom 1.5s ease-out}
 @keyframes cinemaZoom{from{transform:scale(1.07);filter:brightness(.55)}60%{filter:brightness(1.05)}to{transform:scale(1);filter:brightness(1)}}
 body.no-cinema .cinema-intro,body.no-cinema .arch-node,body.no-cinema .meeting-spot.gathering,body.no-cinema .arch-node.is-failed .node-orb{animation:none!important}
+
+/* ---- Phase 6: Assistant / Agent mode separation ---- */
+body.mode-assistant #cardSquad{display:none}
+body.mode-assistant #archOverlay{display:none!important}
+body.mode-assistant #archHomeSlot{display:none}
+body.mode-agent #holoCircle{display:none}
+body.mode-agent #avatarChips{display:none}
+body.mode-agent #archHomeSlot{display:block}
+.arch-home-slot{position:relative}
+.arch-home-head{text-align:center;font-family:Orbitron;font-size:10px;letter-spacing:.14em;color:var(--p);margin-bottom:2px}
+.arch-home-slot .arch-stage{height:300px;min-height:300px;flex:none;margin-top:0}

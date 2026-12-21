@@ -12,7 +12,7 @@ from collections import deque
 VISUAL_STATES = ("SLEEP", "WAKE", "LISTENING", "THINKING", "EXECUTING", "SPEAKING")
 MODES = {
     "ASSISTANT": "Voice & Smart PC Control",
-    "AGENT": "4-Agent Autonomous Squad",
+    "AGENT": "9-Agent Autonomous Team",
 }
 
 SQUAD_DEFAULT = [
