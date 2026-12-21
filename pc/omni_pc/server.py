@@ -740,7 +740,7 @@ def _startup_reminder(task: dict) -> str:
     return f"আগের কাজের প্রসঙ্গে: {goal}।"
 
 
-def _bangla_news_brief(items: list[dict]) -> dict | None:
+def _bangla_news_brief(items: list[dict], context: str = "") -> dict | None:
     """Sir's feedback: headlines must be SPOKEN IN BANGLA. Let Gemini (Sir's
     own key) rewrite the fetched items as a natural Bangla news script plus
     Bangla titles for the screen. Returns {"speech_text", "titles_bn"} or
@@ -753,6 +753,7 @@ def _bangla_news_brief(items: list[dict]) -> dict | None:
     listing_lines = []
     for i, it in enumerate(items, 1):
         listing_lines.append(f"{i}. [{it.get('source', '')}] {it.get('title', '')} — {it.get('summary', '')}"[:300])
+    _ctx = (f"শুরুর প্রসঙ্গ: {context} speech_text-এর একদম শুরুতে সময় অনুযায়ী স্বাভাবিক বাংলা সালাম দেবে, তারপর প্রাসঙ্গিক হলে প্রসঙ্গের তথ্য এক বাক্যে বলবে, এরপর সংক্ষিপ্ত খবর। মোট ৪-৬ বাক্য। " if context else " + _ctx + ")
     prompt = ("তুমি Omni-র বাংলা সংবাদ পাঠক। নিচের আজকের শিরোনামগুলো পড়ে শুধু JSON দাও, কোনো ব্যাখ্যা নয়: "
               "{\"speech_text\": \"...\", \"titles_bn\": [\"...\"]}। "
               "speech_text হবে পরিষ্কার বাংলায় মুখে বলার মতো সংক্ষিপ্ত সারাংশ — সবচেয়ে গুরুত্বপূর্ণ ২-৩টা খবর মোট ৩-৪ বাক্যে source-এর নামসহ বলবে (প্রায় ২৫-৩৫ সেকেন্ডে বলা যায় এমন), বাকি খবরগুলো মুখে বলবে না (সেগুলো screen-এর headline-এ যাবে); সরাসরি খবর দিয়েই শুরু করবে, সালাম বা ভূমিকা নয়। "
@@ -841,32 +842,30 @@ def build_startup_brief(include_news: bool = True, complete: bool = True, on_ite
         except Exception:
             pass
     _hour = time.localtime().tm_hour
-    _greet = ("শুভ সকাল Sir, Omni হাজির।" if 5 <= _hour < 12 else
-              "শুভ দুপুর Sir, Omni হাজির।" if 12 <= _hour < 17 else
-              "শুভ সন্ধ্যা Sir, Omni হাজির।" if 17 <= _hour < 21 else
-              "শুভ রাত্রি Sir, Omni হাজির।")
-    parts = [_greet]
+    _daypart = ("সকাল" if 5 <= _hour < 12 else "দুপুর" if 12 <= _hour < 17 else
+                "সন্ধ্যা" if 17 <= _hour < 21 else "রাত্রি")
+    # Sir's rule: no hard-coded greeting/filler sentences. The brain opens
+    # the brief (greeting + visit/unfinished context + short news summary)
+    # in ONE line it phrases itself; if that call is unavailable, only the
+    # factual data readouts are spoken — never a written canned sentence.
+    _ctx_bits = [f"এখন {_daypart} সময়"]
     if visit_line:
-        parts.append(visit_line)
+        _ctx_bits.append(f"শেষ আগমন: {visit_line}")
     if reminder:
-        parts.append(reminder)
-    if settings.get("news"):
-        if items:
-            _bn = _bangla_news_brief(items)
-            if _bn:
-                for _idx, _title_bn in enumerate(_bn.get("titles_bn") or []):
-                    if _title_bn and _idx < len(items):
-                        items[_idx]["title_bn"] = _title_bn[:220]
-                parts.append(_bn["speech_text"])
-            else:
-                lines = []
-                for idx, it in enumerate(items, 1):
-                    lines.append(f"{idx}. {it['title']} ({it['source']})")
-                parts.append("সর্বশেষ খবরের শিরোনাম: " + "। ".join(lines) + "।")
-                parts.append("চাইলে কোনো খবরের বিস্তারিত পড়ে শোনাতে পারি।")
-        elif complete:
-            parts.append("এই মুহূর্তে নতুন খবর পাইনি।")
-    speech = " ".join(parts)
+        _ctx_bits.append(f"আগের অসমাপ্ত কাজ: {reminder}")
+    _opening_context = "। ".join(_ctx_bits) + "।"
+    _bn_speech = ""
+    if settings.get("news") and items:
+        _bn = _bangla_news_brief(items, _opening_context)
+        if _bn:
+            for _idx, _title_bn in enumerate(_bn.get("titles_bn") or []):
+                if _title_bn and _idx < len(items):
+                    items[_idx]["title_bn"] = _title_bn[:220]
+            _bn_speech = str(_bn.get("speech_text") or "").strip()
+    if _bn_speech:
+        speech = _bn_speech
+    else:
+        speech = " ".join(_p for _p in (visit_line, reminder) if _p)
     brief_id = hashlib.sha1((speech + "|" + generated_at).encode("utf-8", "ignore")).hexdigest()[:12]
     return {"id": brief_id, "enabled": True, "complete": bool(complete), "reminder": reminder,
             "visit_line": visit_line,
@@ -911,7 +910,7 @@ def _refresh_startup_brief() -> dict:
         payload = build_startup_brief(include_news=True, complete=True, on_items=_publish_fast)
     except Exception:
         payload = {"id": "empty", "enabled": True, "complete": True, "reminder": "",
-                   "visit_line": "", "speech_text": "মুবারক Sir, Omni হাজির।", "news": [],
+                   "visit_line": "", "speech_text": "", "news": [],
                    "settings": config.startup_settings(), "generated_at": time.strftime("%H:%M:%S")}
     with _STARTUP_LOCK:
         _STARTUP_CACHE = payload

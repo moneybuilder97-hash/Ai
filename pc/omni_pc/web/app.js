@@ -1774,20 +1774,13 @@
       } else if (data.action === "started") {
         if (floatLive) floatLive.textContent = "▶ " + text;
       } else if (data.action === "stopped") {
-        showToast("ঠিক আছে Sir, কাজ থামিয়ে দিলাম।");
         isBusy = false; stopBtn.hidden = true; sendBtn.hidden = false;
       } else if (data.action === "replacing") {
-        showToast("আগের কাজ ছেড়ে নতুন কাজ শুরু হচ্ছে Sir…");
-        transcriptOmni.textContent = "ঠিক আছে Sir, নতুন কাজটাই করছি।";
       } else if (data.action === "queued") {
-        showToast("কিউতে যোগ হয়েছে — চলমান কাজ শেষে এটাও হবে, Sir।");
-        transcriptOmni.textContent = "ঠিক আছে Sir, এই কাজটাও কিউতে রাখলাম।";
       } else if (data.action === "answered") {
-        showToast("উত্তর পৌঁছে গেছে — OMNI এগিয়ে যাচ্ছে।");
       } else if (data.action === "noted") {
         pillText.textContent = "শুনেছি Sir…";
       } else if (wasBusy) {
-        showToast("শুনেছি Sir — OMNI কাজের মাঝেই সামলাচ্ছে।");
       }
       if (!data.ok && !wasBusy) { isBusy = false; scheduleMicRestart(250); }
       // Keep the mic available for the next mid-task instruction/answer.
@@ -2729,8 +2722,7 @@
         else if (ev === "queue") { renderQueue(d.queue); }
         else if (ev === "live") { renderLive(d); }
         else if (ev === "steer") {
-          const msg = { stopped: "কাজ থামিয়ে দিলাম, Sir।", replacing: "আগের কাজ ছেড়ে নতুন কাজ শুরু করছি, Sir…", queued: "এই কাজটাও কিউতে রাখলাম, Sir।", noted: "শুনেছি Sir।", approval_answer: "অনুমতির উত্তর পেয়েছি, Sir।", question_answer: "উত্তর পেয়েছি — এগিয়ে যাচ্ছি, Sir।" }[d.kind] || "";
-          if (msg) { showToast(msg); transcriptOmni.textContent = msg; }
+          if (d.text) showToast(d.text);
           if (floatLive && d.text) floatLive.textContent = "▶ " + d.text;
         }
         else if (ev === "ask_user") { showAskUser(d); gatherMeeting(d.question); }

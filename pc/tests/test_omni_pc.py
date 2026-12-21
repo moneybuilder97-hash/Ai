@@ -511,6 +511,7 @@ class TestCheckerMemory(Base):
     def test_checker_retry_honest_stop_same_step(self):
         missing = os.path.join(self._tmp, "no-such-file.txt")
         stub = _StubClient([{"action": "FILE_READ", "path": missing}] * 3 + [{"action": "DONE", "reply": "ok"}])
+        stub.say_line = lambda prompt: "থামিয়ে দিলাম Sir, কাজটা ঠিকমতো হলো না।"
         orch = Orchestrator(self.ctx.controller, client=stub)
         reply = orch._run_one("missing file ta poro", "AGENT")
         self.assertIn("থামিয়ে", reply)  # honest stop, never claims success
@@ -521,6 +522,7 @@ class TestCheckerMemory(Base):
     def test_checker_asks_after_three_varied_failures(self):
         paths = [os.path.join(self._tmp, f"missing-{i}.txt") for i in range(3)]
         stub = _StubClient([{"action": "FILE_READ", "path": pth} for pth in paths] + [{"action": "DONE", "reply": "ok"}])
+        stub.say_line = lambda prompt: "থামিয়ে দিলাম Sir, বারবার চেষ্টা করেও হলো না।"
         orch = Orchestrator(self.ctx.controller, client=stub)
         asked = []
 
@@ -651,7 +653,10 @@ class TestPhase7StartupNews(Base):
                      {"title": "Second headline", "source": "আল জাজিরা", "link": "https://example.com/2"}]
         with mock.patch.dict(os.environ, {"OMNI_STARTUP_BRIEF": "1", "OMNI_STARTUP_NEWS": "1"}), \
                 mock.patch.object(server, "MEMORY", fake_memory), \
-                mock.patch.object(server.news, "fetch_top_news", return_value=headlines):
+                mock.patch.object(server.news, "fetch_top_news", return_value=headlines), \
+                mock.patch.object(server, "_bangla_news_brief",
+                                  return_value={"speech_text": "প্রথম খবর — বিবিসি বাংলা থেকে।",
+                                                "titles_bn": ["প্রথম খবর", "দ্বিতীয় শিরোনাম"]}):
             payload = server.build_startup_brief(include_news=True, complete=True)
         self.assertTrue(payload["enabled"])
         self.assertIn("youtube search করা", payload["reminder"])
@@ -849,6 +854,7 @@ class TestPhase8BrainVoiceResearch(Base):
         with mock.patch.object(agent.task_memory, "MEMORY", mem):
             orch = Orchestrator(PCController())
             orch.tts_fn = lambda text: "fake-audio"
+            orch.client.say_line = lambda prompt: "হয়ে গেছে Sir, unique-speech-test-xyz — আবার বলছি।"
             marker = "হয়ে গেছে Sir, unique-speech-test-xyz।"
             orch._finish(marker)
             orch._finish(marker)
@@ -931,7 +937,8 @@ class TestPhase8FollowUp(Base):
                 mock.patch.object(server.news, "fetch_top_news", return_value=[dict(x) for x in items]), \
                 mock.patch.object(server, "_bangla_news_brief", return_value=None):
             payload = server.build_startup_brief(include_news=True, complete=True)
-            self.assertIn("Senate passes chip controls", payload["speech_text"])  # honest fallback
+            self.assertNotIn("Senate passes chip controls", payload["speech_text"])  # no canned fallback speech
+            self.assertEqual(payload["news"][0]["title"], "Senate passes chip controls")  # screen keeps the raw title
 
     def test_prompt_structure_and_length_rules(self):
         self.assertIn("STRUCTURE & CONSISTENCY RULE", agent.NEVER_REFUSE_RULE)
@@ -943,12 +950,14 @@ class TestPhase8FollowUp(Base):
         long_text = ("কথা " * 200).strip()
         spoken = agent._speech_text(long_text)
         self.assertLess(len(spoken), 560)
-        self.assertIn("বিস্তারিতটা লিখে দিয়েছি", spoken)
+        self.assertNotIn("বিস্তারিতটা", spoken)  # no canned tail sentence any more
+        self.assertTrue(spoken.endswith("।"))
         mem = task_memory.TaskMemory(os.path.join(tempfile.mkdtemp(), "mem.json"))
         mem.record_spoken("Chrome খুলে দিয়েছি Sir।")
         with mock.patch.object(agent.task_memory, "MEMORY", mem):
             orch = Orchestrator(PCController())
-            self.assertNotEqual(orch._vary_reply("Chrome খুলেছি Sir।"), "Chrome খুলেছি Sir।")
+            orch.client.say_line = lambda prompt: "Chrome চালু করে দিয়েছি Sir।"
+            self.assertEqual(orch._vary_reply("Chrome খুলেছি Sir।"), "Chrome চালু করে দিয়েছি Sir।")
             self.assertEqual(orch._vary_reply("YouTube-এ গোপাল ভাঁড় খুলেছি Sir।"),
                              "YouTube-এ গোপাল ভাঁড় খুলেছি Sir।")
 
@@ -1003,16 +1012,16 @@ class TestVisitClockNews(Base):
         mem._save()
         items = [{"title": "Big story today", "source": "Al Jazeera",
                   "link": "https://example.com/a", "summary": "s"}]
+        bn_mock = mock.Mock(return_value={"speech_text": "আজকের প্রধান খবর বলছি Sir।", "titles_bn": ["বড় খবর"]})
         with mock.patch.object(server, "MEMORY", mem), \
                 mock.patch.object(server, "_VISIT_PREV_TS", None), \
                 mock.patch.object(server.news, "fetch_top_news", return_value=[dict(x) for x in items]), \
-                mock.patch.object(server, "_bangla_news_brief",
-                                  return_value={"speech_text": "আজকের প্রধান খবর বলছি Sir।", "titles_bn": ["বড় খবর"]}), \
+                mock.patch.object(server, "_bangla_news_brief", bn_mock), \
                 mock.patch.dict(os.environ, {"OMNI_STARTUP_BRIEF": "1", "OMNI_STARTUP_NEWS": "1"}):
             payload = server.build_startup_brief(include_news=True, complete=True)
         self.assertIn("৩ দিন আগে", payload["visit_line"])
-        speech = payload["speech_text"]
-        self.assertLess(speech.index("৩ দিন আগে"), speech.index("আজকের প্রধান খবর"))
+        self.assertEqual(payload["speech_text"], "আজকের প্রধান খবর বলছি Sir।")  # brain-made opening
+        self.assertIn("৩ দিন আগে", bn_mock.call_args[0][1])  # visit context fed to the brain
         self.assertEqual(payload["news"][0]["title_bn"], "বড় খবর")  # rest stays as headlines
 
     def test_news_prompt_short_summary_and_clock_ui(self):
@@ -1060,6 +1069,7 @@ class TestSpeechSpeedBlueprint(Base):
         self.assertTrue(agent.looks_like_plan_request("একটা নকশা বানাও"))
         self.assertFalse(agent.looks_like_plan_request("Chrome খোলো"))
         stub = _StubClient([])
+        stub.say_line = lambda prompt: "নকশা তৈরি Sir, কার্ডগুলোতে ধাপগুলো দেখুন।"
         stub.plan_goal = lambda goal, apps_summary="": [
             {"task": "Chrome খোলো", "action": "OPEN_APP"},
             {"task": "ভিডিও সার্চ করো", "action": "SEARCH_WEB"},
@@ -1068,7 +1078,7 @@ class TestSpeechSpeedBlueprint(Base):
         orch.client = stub
         orch.tts_fn = None
         reply = orch._run_one("একটা প্ল্যান তৈরি করো", "AGENT")
-        self.assertIn("নকশা তৈরি করে দিয়েছি", reply)
+        self.assertEqual(reply, "নকশা তৈরি Sir, কার্ডগুলোতে ধাপগুলো দেখুন।")  # brain-phrased, not canned
         self.assertEqual(stub.seen_history, [])  # plan delivered without acting steps
         bp = STATE.snapshot()["blueprint"]
         self.assertTrue(bp.get("plan_only"))
@@ -1210,11 +1220,21 @@ class TestPromptsAndSpeed(Base):
         agent_src = (base / "agent.py").read_text(encoding="utf-8")
         self.assertNotIn("_ack_start", agent_src)
         self.assertNotIn("এখনই করছি", agent_src)
+        self.assertNotIn("_ack_text", agent_src)
+        self.assertNotIn("বিস্তারিতটা লিখে দিয়েছি", agent_src)
+        self.assertNotIn("আর কিছু লাগলে বলুন", agent_src)
+        self.assertNotIn("থামিয়ে দিয়েছি", agent_src)
+        self.assertNotIn("সাবধান!", agent_src)
         js = (base / "web" / "app.js").read_text(encoding="utf-8")
         self.assertNotIn("ACK_LINES", js)
         self.assertNotIn("pickAckLine", js)
         orch = Orchestrator(self.ctx.controller)
         self.assertFalse(hasattr(orch, "_ack_start"))
+        self.assertFalse(hasattr(orch, "_ack_text"))
+        import pathlib as _pl2
+        server_src = (_pl2.Path(__file__).resolve().parent.parent / "omni_pc" / "server.py").read_text(encoding="utf-8")
+        self.assertNotIn("Omni হাজির", server_src)
+        self.assertNotIn("নতুন খবর পাইনি", server_src)
 
     def test_api_key_connect_flow(self):
         original = config.api_key()
@@ -1254,7 +1274,7 @@ class TestPromptsAndSpeed(Base):
         self.wait_idle()
         types = [c for c in self.ctx.controller.be.calls[before:] if c.startswith("type ")]
         self.assertEqual(len(types), 1, types)
-        self.assertIn("একবারই করে দিয়েছি", [c["text"] for c in STATE.chat][-1])
+        self.assertIn("একবারই", [c["text"] for c in STATE.chat][-1])
 
     def test_plural_cues_allow_multiple_sends(self):
         before = len(self.ctx.controller.be.calls)
@@ -1304,8 +1324,8 @@ class TestPromptsAndSpeed(Base):
         self.assertEqual(r.get("action"), "stopped", r)
         self.wait_idle(8)
         texts = [c["text"] for c in STATE.chat]
-        self.assertTrue(any("থামি" in t for t in texts[-2:]), texts[-2:])
-        self.assertFalse(any("STOPTEST" in t and "উত্তর" in t for t in texts))
+        self.assertFalse(any(c.get("role") == "omni" and "STOPTEST" in str(c.get("text", "")) for c in STATE.chat),
+                         "stopped goal stays silent — no canned line, no stale reply")
 
     def test_midtask_add_queues_second_goal(self):
         SCRIPT[:] = [
@@ -1396,7 +1416,7 @@ class TestPromptsAndSpeed(Base):
             self.call("/api/command", {"text": "hello omni"})
             self.wait_idle()
             last = [c["text"] for c in STATE.chat][-1]
-            self.assertIn("API key-টি সঠিক নয়", last)
+            self.assertIn("API key সঠিক নয়", last)
             events = []
             end = time.time() + 2
             while time.time() < end:

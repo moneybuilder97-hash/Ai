@@ -155,7 +155,7 @@ def _speech_text(text: str, limit: int = 380) -> str:
     cut = body[:limit].rsplit(" ", 1)[0].strip()
     if cut.endswith(("।", "?", "!")):
         return cut
-    return cut.rstrip(" ,") + "। বিস্তারিতটা লিখে দিয়েছি Sir।"
+    return cut.rstrip(" ,") + "।"
 
 
 _TLS_LOCAL = threading.local()
@@ -372,6 +372,32 @@ class GeminiPC:
             return None
         except Exception:
             return None
+
+    def say_line(self, instruction: str) -> str:
+        """ONE brain-made spoken line for the spots where code used to keep a
+        hard-coded sentence (approval ask, plan done, rephrasing a repeated
+        line...). Returns "" on ANY failure — callers then stay silent or use
+        a plain factual data readout, never a canned sentence."""
+        try:
+            key = config.api_key()
+            if not key:
+                return ""
+            base = config.get("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com").rstrip("/")
+            body = {
+                "contents": [{"role": "user", "parts": [{"text": instruction}]}],
+                "generationConfig": {"temperature": 0.7, "maxOutputTokens": 300},
+            }
+            status, raw_text = _post_json_keepalive(
+                base, f"/v1beta/models/{config.model_name()}:generateContent", body,
+                {"x-goog-api-key": key}, timeout=15)
+            if status != 200:
+                return ""
+            out = extract_text(json.loads(raw_text)).strip()
+            if not out or out[0] in "{[" or len(out) > 400:
+                return ""  # not a clean spoken line (JSON etc.) — reject
+            return out.split("\n")[0].strip()
+        except Exception:
+            return ""
 
 
 def extract_text(raw: dict) -> str:
@@ -653,13 +679,11 @@ class Orchestrator:
                 aid = next(iter(self._waiters))
                 self.resolve_approval(aid, True)
                 STATE.publish("steer", {"kind": "approval_answer", "ok": True, "text": text})
-                self._ack_text("ধন্যবাদ Mubarak Sir, অনুমতি পেয়েছি।")
                 return {"ok": True, "action": "answered", "kind": "approval"}
             if low in _NO_WORDS or "করো না" in low or "বাতিল" in low:
                 aid = next(iter(self._waiters))
                 self.resolve_approval(aid, False)
                 STATE.publish("steer", {"kind": "approval_answer", "ok": False, "text": text})
-                self._ack_text("ঠিক আছে Sir, এই ধাপটি বাতিল করলাম।")
                 return {"ok": True, "action": "answered", "kind": "approval"}
 
         # 2) OMNI asked a clarifying question mid-task: this text is the answer.
@@ -667,7 +691,6 @@ class Orchestrator:
             self._question_waiter["answer"] = text
             self._question_waiter["ev"].set()
             STATE.publish("steer", {"kind": "question_answer", "text": text})
-            self._ack_text("শুনেছি Mubarak Sir, এই তথ্য দিয়েই এগিয়ে যাচ্ছি।")
             return {"ok": True, "action": "answered", "kind": "question"}
 
         intent = classify_steer(text)
@@ -685,7 +708,6 @@ class Orchestrator:
             if self._question_waiter is not None:
                 self._question_waiter["ev"].set()
             STATE.publish("steer", {"kind": "stopped", "text": text})
-            self._ack_text("ঠিক আছে Mubarak Sir, থামিয়ে দিলাম।")
             return {"ok": True, "action": "stopped"}
 
         # 4) "এটাও করো" — current work continues; this runs right after it.
@@ -694,7 +716,6 @@ class Orchestrator:
             STATE.set_work_queue([t for t, _ in self._queue])
             STATE.set_live_activity(f"Sir-এর পরের কাজ কিউতে রাখা হয়েছে: {text[:60]}")
             STATE.publish("steer", {"kind": "queued", "text": text, "position": len(self._queue)})
-            self._ack_text("ঠিক আছে Mubarak Sir, এই কাজটাও কিউতে রাখলাম — আগেরটা শেষ করেই এটা করব।")
             return {"ok": True, "action": "queued", "position": len(self._queue)}
 
         # 5) A question/short note mid-task — the running loop gets it next step.
@@ -702,7 +723,6 @@ class Orchestrator:
             self._steer_notes.append(text)
             STATE.set_live_activity(f"Sir মাঝপথে বলেছেন: {text[:80]}")
             STATE.publish("steer", {"kind": "noted", "text": text})
-            self._ack_text("শুনেছি Mubarak Sir।")
             return {"ok": True, "action": "noted"}
 
         # 6) A new command replaces the current work ("এটা ছেড়ে এটা করো").
@@ -716,23 +736,22 @@ class Orchestrator:
             self._question_waiter["ev"].set()
         STATE.set_live_activity(f"Sir নতুন কাজ বলেছেন — আগেরটি ছেড়ে এটাতে যাচ্ছি: {text[:60]}")
         STATE.publish("steer", {"kind": "replacing", "text": text})
-        self._ack_text("ঠিক আছে Mubarak Sir, আগের কাজ ছেড়ে নতুন কাজটাই করছি।")
         return {"ok": True, "action": "replacing"}
 
-    def _ack_text(self, text: str) -> None:
-        """Instant spoken acknowledgement for a mid-task steer (never blocks)."""
-        if not (self.tts_fn and config.api_key()):
-            return
-
-        def voice() -> None:
+    def _brain_say(self, instruction: str, fallback: str = "") -> str:
+        """Speak what the BRAIN phrases for this moment (Sir's rule: no
+        hard-coded sentences in the code). Falls back to a plain factual
+        data readout (goal / reason / error text) only if the brain line
+        is unavailable — never to a written canned sentence."""
+        say = getattr(self.client, "say_line", None)
+        if say is not None:
             try:
-                audio_id = self.tts_fn(text)
+                line = (say(instruction) or "").strip()
             except Exception:
-                audio_id = None
-            if audio_id:
-                STATE.publish("chat_audio", {"id": f"ack-{uuid.uuid4().hex[:8]}", "audio_id": audio_id})
-
-        threading.Thread(target=voice, daemon=True).start()
+                line = ""
+            if line:
+                return line
+        return fallback
 
     def stop(self) -> None:
         self._cancel.set()
@@ -757,7 +776,9 @@ class Orchestrator:
 
     def _ask_approval(self, reason: str) -> bool:
         aid = uuid.uuid4().hex[:8]
-        spoken_prompt = f"Mubarak Sir, সাবধান! {reason}। আমি কি এই কাজটি করব? অনুমতি দেবেন?"
+        spoken_prompt = self._brain_say(
+            f"Sir-কে একটি ঝুঁকিপূর্ণ কাজের অনুমতি চাইতে হবে। কারণ: {reason}। শান্ত ও পরিষ্কারভাবে এক-দুই বাক্যে জিজ্ঞেস করো এই কাজটা করা ঠিক হবে কিনা। শুধু বলার লাইনটাই দাও, ব্যাখ্যা নয়।",
+            fallback=str(reason or "").strip())
 
         audio_id = None
         if self.tts_fn and config.api_key() and not self._cancel.is_set():
@@ -889,11 +910,11 @@ class Orchestrator:
             return (len(_mine & other) / max(1, min(len(_mine), len(other)))) >= 0.6
 
         if any(_dup(r) for r in recent):
-            closers = [" আর কিছু লাগলে বলুন Sir।", " — তৈরি আছি, Sir।", " এই নিয়ে চিন্তা নেই।", " নতুন কাজের জন্য প্রস্তুত আছি।"]
-            closer = closers[len(recent) % len(closers)]
-            if text.endswith("?"):
-                return text + closer
-            return text.rstrip("।.!? ") + "।" + closer
+            # Brain rephrases it fresh — no canned closers in the code.
+            fresh = self._brain_say(
+                f'তুমি Omni, Sir-এর personal assistant। এই কথাটা আগেও বলা হয়েছে: "{text}" — অর্থ ঠিক রেখে সম্পূর্ণ অন্যরকম স্বাভাবিক বাংলায় আবার বলো। শুধু নতুন বাক্যটাই দাও, কোনো ব্যাখ্যা নয়।',
+                fallback=text)
+            return fresh or text
         return text
 
     def _finish(self, reply: str) -> None:
@@ -1035,7 +1056,7 @@ class Orchestrator:
                 if self._cancel.is_set():
                     # Replaced by Sir's new instruction: the worker starts the new
                     # goal next, so this run stays silent (no stale reply).
-                    final_reply = "" if self._replace_next is not None else "ঠিক আছে Mubarak Sir, থামিয়ে দিয়েছি।"
+                    final_reply = ""
                     break
 
                 if plan_only:
@@ -1046,7 +1067,9 @@ class Orchestrator:
                             _st["status"] = "done"
                             _st["report"] = _st.get("report") or "নকশা তৈরি"
                     STATE.set_blueprint(blueprint)
-                    final_reply = "নকশা তৈরি করে দিয়েছি Sir — কার্ডে কার্ডে ধাপগুলো দেখুন।"
+                    final_reply = self._brain_say(
+                        f"Sir একটা নকশা/প্ল্যান চেয়েছিলেন: \"{goal}\"। {len(blueprint.get('steps') or [])} ধাপের কার্ডে নকশা তৈরি হয়ে গেছে। এক বাক্যে স্বাভাবিকভাবে বলো নকশা তৈরি, কার্ডগুলোতে ধাপগুলো দেখতে বলো। শুধু বলার লাইনটাই দাও।",
+                        fallback=f"{len(blueprint.get('steps') or [])} ধাপের নকশা কার্ডে সাজানো হয়েছে।")
                     break
 
                 # Mid-task notes/questions from Sir arrive here, before deciding.
@@ -1093,12 +1116,17 @@ class Orchestrator:
                         if _n >= 3:
                             _ans = None
                             try:
-                                _ans = self._ask_question(f"Mubarak Sir, '{goal[:40]}' কাজটা ৩ বার চেষ্টা করেও ঠিক হলো না ({_reason})। আবার চেষ্টা করবো, নাকি থামবো?")
+                                _q = self._brain_say(
+                                    f"Sir-এর কাজ \"{goal[:80]}\" ৩ বার চেষ্টা করেও হয়নি। কারণ: {_reason}। আবার চেষ্টা করবে নাকি থামবে — এক বাক্যে জিজ্ঞেস করো। শুধু প্রশ্নটাই দাও।",
+                                    fallback=f"{goal} — {_reason}")
+                                _ans = self._ask_question(_q)
                             except Exception:
                                 _ans = None
                             if _ans is None or _answer_is_no(_ans):
                                 task_error = f"checker failed x3: {_reason}"[:160]
-                                final_reply = "Mubarak Sir, কাজটা ৩ বার চেষ্টা করেও ঠিকমতো করতে পারলাম না — থামিয়ে দিলাম। পরে আবার বললে নতুন করে শুরু করবো।"
+                                final_reply = self._brain_say(
+                                    f"Sir-এর কাজ \"{goal}\" অনেক চেষ্টা করেও হয়নি (কারণ: {_reason})। থামিয়ে দেওয়ার সত্যিটা এক বাক্যে বলো। শুধু লাইনটা দাও।",
+                                    fallback=f"{goal} — {_reason}")
                                 break
                             history.append(f"SIR ANSWERED CHECKER: {_ans}")
                     else:
@@ -1124,15 +1152,21 @@ class Orchestrator:
                 except RuntimeError as e:
                     if str(e) == "NO_KEY":
                         task_error = "NO_KEY"
-                        final_reply = "Mubarak Sir, আগে Gemini API key-টি একবার সেট করে নিন।"
+                        final_reply = self._brain_say(
+                            "Sir-এর Gemini API key সেট করা নেই বলে কাজ শুরু করা যাচ্ছে না। Settings-এর 🔑 বাটনে key বসিয়ে ACTIVATE করতে বলো। এক-দুই বাক্যে, শুধু বলার লাইনটা দাও।",
+                            fallback="API key সেট করা নেই।")
                         STATE.publish("need_key", {})
                     elif is_key_error(e):
                         task_error = "API key 401"
-                        final_reply = "Mubarak Sir, API key-টি সঠিক নয় বা কাজ করছে না (401)। Settings (🔑) খুলে নতুন Gemini API key paste করে ACTIVATE চাপুন — OMNI নিজেই Google দিয়ে যাচাই করে connect করে নেবে।"
+                        final_reply = self._brain_say(
+                            "Sir-এর দেওয়া Gemini API key কাজ করছে না (401 error)। নতুন key Settings-এ বসিয়ে ACTIVATE করতে বলো। এক-দুই বাক্যে, শুধু বলার লাইনটা দাও।",
+                            fallback="API key সঠিক নয় (401)।")
                         STATE.publish("need_key", {})
                     else:
                         task_error = str(e)[:160]
-                        final_reply = f"দুঃখিত Mubarak Sir, AI-র সাথে যোগাযোগে সমস্যা হচ্ছে: {e}"
+                        final_reply = self._brain_say(
+                            f"AI সার্ভিসের সাথে যোগাযোগে সমস্যা হয়েছে: {e}। Sir-কে এক বাক্যে সত্যিটা জানাও। শুধু লাইনটা দাও।",
+                            fallback=str(e)[:160])
                     STATE.log("ERROR", str(e))
                     break
 
@@ -1143,18 +1177,25 @@ class Orchestrator:
                 # Sir spoke while the model was deciding: stop/replace wins over
                 # whatever the model just returned — never execute a stale action.
                 if self._cancel.is_set():
-                    final_reply = "" if self._replace_next is not None else "ঠিক আছে Mubarak Sir, থামিয়ে দিয়েছি।"
+                    final_reply = ""
                     break
 
                 if act["action"] == "DONE":
-                    final_reply = str(act.get("reply") or "হয়ে গেছে, Mubarak Sir।")
+                    final_reply = str(act.get("reply") or "").strip()
+                    if not final_reply:
+                        final_reply = self._brain_say(
+                            f"Sir-এর কাজ \"{goal}\" সফলভাবে শেষ হয়ে গেছে। এক বাক্যে সুন্দর করে জানাও। শুধু লাইনটা দাও।")
                     break
 
                 if act["action"] == "ASK_USER":
-                    question = str(act.get("question") or act.get("reply") or "Mubarak Sir, কোনটা বলছেন?")
+                    question = str(act.get("question") or act.get("reply") or "").strip()
+                    if not question:
+                        question = self._brain_say(
+                            f"Sir-এর কথা \"{goal}\" নিয়ে অস্পষ্টতা আছে। কোনটা বোঝাতে চাইছেন জানতে এক বাক্যে জিজ্ঞেস করো। শুধু প্রশ্নটা দাও।",
+                            fallback=goal)
                     answer = self._ask_question(question)
                     if self._cancel.is_set():
-                        final_reply = "" if self._replace_next is not None else "ঠিক আছে Mubarak Sir, থামিয়ে দিয়েছি।"
+                        final_reply = ""
                         break
                     if answer is None:
                         final_reply = question
@@ -1170,22 +1211,30 @@ class Orchestrator:
 
                 sig = normalized_sig(act, obs.get("active_window") or "")
                 if act["action"] == "SCROLL" and any(s == sig for s, _ in recent):
-                    final_reply = "হয়ে গেছে Mubarak Sir, স্ক্রোল করে দিয়েছি!"
+                    final_reply = self._brain_say(
+                        f"স্ক্রল আগেই করা হয়ে গেছে, তাই আবার করা হয়নি। কাজের বিবরণ: {summarize(act)}। এক বাক্যে হয়ে গেছে বলে জানাও। শুধু লাইনটা দাও।",
+                        fallback=summarize(act))
                     break
                 repeat_limit = 6 if plural_or_count_cues(goal) else 2
                 if sum(1 for s, _ in recent if s == sig) >= repeat_limit:
                     if sig in failed_sigs:
                         # Checker already failed this exact step: honest stop, never claim success.
                         task_error = f"checker failed: {failed_sigs[sig]}"[:160]
-                        final_reply = "Mubarak Sir, কাজটা বারবার চেষ্টা করেও ঠিকমতো হলো না — থামিয়ে দিলাম।"
+                        final_reply = self._brain_say(
+                            f"Sir-এর কাজ \"{goal}\" বারবার চেষ্টা করেও ঠিকমতো হয়নি। থামিয়ে দেওয়ার সত্যিটা এক বাক্যে বলো। শুধু লাইনটা দাও।",
+                            fallback=goal)
                     else:
-                        final_reply = "হয়ে গেছে Mubarak Sir, কাজটি করে দিয়েছি!"
+                        final_reply = self._brain_say(
+                            f"Sir-এর কাজ \"{goal}\" হয়ে গেছে। এক বাক্যে জানাও। শুধু লাইনটা দাও।",
+                            fallback=goal)
                     break
                 # Exact-count guard: one instruction => send exactly once.
                 # Plural/count cues in the same instruction raise the cap.
                 send_cap = 6 if (mode == "AGENT" and plural_or_count_cues(goal)) else (2 if mode == "AGENT" else 1)
                 if is_send_action(act, prev_kind) and sends_done >= send_cap:
-                    final_reply = "হয়ে গেছে Mubarak Sir, একবারই করে দিয়েছি!"
+                    final_reply = self._brain_say(
+                        f"Sir-এর নির্দেশ অনুযায়ী কাজটি একবারই করে দেওয়া হয়েছে, দ্বিতীয়বার করা হয়নি। বিবরণ: {summarize(act)}। এক বাক্যে জানাও। শুধু লাইনটা দাও।",
+                        fallback="কাজটি একবারই করা হয়েছে।")
                     STATE.log("GUARDIAN", f"Repeat-send blocked: {sends_done} send(s) already done for this one instruction")
                     break
                 recent.append((sig, step))
@@ -1195,7 +1244,9 @@ class Orchestrator:
                     history.append(f"{step}. {sig} -> DENIED by Mubarak Sir")
                     STATE.log("GUARDIAN", "Denied by user")
                     self._set_blueprint_step(blueprint, step - 1, "failed")
-                    final_reply = "ঠিক আছে Mubarak Sir, অনুমতি পাইনি তাই কাজটি করলাম না।"
+                    final_reply = self._brain_say(
+                        f"Sir অনুমতি দেননি বলে এই কাজটি করা হয়নি। কারণ ছিল: {reason}। এক বাক্যে জানাও। শুধু লাইনটা দাও।",
+                        fallback=str(reason or "").strip())
                     break
 
                 STATE.set_visual("EXECUTING", f"Executing • {act['action']}")
@@ -1250,10 +1301,14 @@ class Orchestrator:
                     final_reply = str(act["reply"])
                     break
             else:
-                final_reply = "Mubarak Sir, কাজটির মূল ধাপগুলো শেষ করেছি। বাকি কিছু করতে হবে?"
+                final_reply = self._brain_say(
+                    f"Sir-এর কাজ \"{goal}\"-এর মূল ধাপগুলো শেষ হয়ে গেছে। বাকি কিছু দরকার কিনা এক বাক্যে জিজ্ঞেস করো। শুধু লাইনটা দাও।",
+                    fallback=goal)
         except Exception as e:
             STATE.log("ERROR", repr(e))
-            final_reply = f"কিছু একটা সমস্যা হয়েছে, Mubarak Sir: {e}"
+            final_reply = self._brain_say(
+                f"একটা সমস্যা হয়েছে: {e}। Sir-কে এক বাক্যে সত্যিটা জানাও। শুধু লাইনটা দাও।",
+                fallback=str(e)[:160])
         finally:
             replaced = self._replaced
             self._replaced = False
@@ -1284,7 +1339,8 @@ class Orchestrator:
                 STATE.set_agent_activity("MEMORY_AGENT", "DONE", "task saved to memory")
             except Exception:
                 pass
-            self._finish(final_reply or "হয়ে গেছে, Mubarak Sir।")
+            if final_reply:
+                self._finish(final_reply)
             if has_next:
                 STATE.set_live_activity("পরের কাজ শুরু হচ্ছে…")
                 STATE.log("QUEUE", "Next queued goal starting")
