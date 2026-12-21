@@ -1,0 +1,389 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#040A0C">
+<title>OMNI PC — Autonomous Desktop Agent</title>
+<link rel="stylesheet" href="/style.css?v=20261221_6">
+</head>
+<body>
+<div id="phone">
+  <div class="tech-grid" aria-hidden="true"></div>
+
+  <!-- FLOATING WIDGET DRAG BAR -->
+  <div class="float-bar" id="floatBar">
+    <div class="float-drag" id="floatDragHandle" title="Drag anywhere on screen">
+      <span class="float-grip">⋮⋮</span>
+      <span class="float-title">OMNI FLOAT</span>
+    </div>
+    <div class="float-actions">
+      <button class="float-btn" id="floatChatBtn" title="Open Chat">💬</button>
+      <button class="float-btn on" id="floatPinBtn" title="Always On Top">📌</button>
+      <button class="float-btn" id="expandBtn" title="Restore Full Screen">⤢</button>
+    </div>
+  </div>
+
+  <!-- TOP STATUS HEADER -->
+  <header class="top">
+    <button class="restart-btn" id="restartBtn" title="Restart Fresh Session" aria-label="Restart Session">↻</button>
+
+    <div class="brand">
+      <div class="core-emblem" id="coreEmblem" aria-hidden="true">
+        <span class="emblem-ring"></span>
+        <span class="emblem-dot"></span>
+      </div>
+      <span class="logo">OMNI AI</span>
+      <span class="tag" id="brandTag">PC</span>
+    </div>
+
+    <div class="header-right">
+      <button class="icon" id="voiceMuteBtn" title="Mute / Unmute Voice &amp; SFX" aria-label="Toggle Mute">🔊</button>
+      <button class="key-btn" id="openVoiceModalBtn" title="Google AI Studio Voice Models">
+        🎙️ <span id="voiceBtnLabel">Voice</span>
+      </button>
+      <button class="key-btn" id="openKeyModalBtn" title="Set Gemini API Key">
+        🔑 <span id="keyBtnLabel">API KEY</span>
+      </button>
+      <div class="batt-pill desktop-only" id="battPill" title="System Battery">
+        <span class="bolt">⚡</span>
+        <span id="battText">--%</span>
+      </div>
+      <button class="log-btn" id="logBtn" title="Real-Time Action &amp; Vision Log">LOG</button>
+    </div>
+  </header>
+
+  <!-- ONE-TAP AUDIO UNLOCK BANNER -->
+  <button type="button" class="audio-unlock-banner" id="audioUnlockBanner" hidden>
+    🔊 ফোনে ওমনির কণ্ঠ ও সাউন্ড চালু করতে এখানে ট্যাপ করুন
+  </button>
+
+  <!-- FULL-SCREEN PC WORKSPACE -->
+  <main class="hud-viewport">
+    <div class="hud-shell">
+      <!-- Mode Switcher -->
+      <div class="modes" id="modes"></div>
+
+      <!-- Vision Action Bar -->
+      <div class="vision-bar">
+        <button type="button" class="vision-btn cyan" id="liveCameraBtn">
+          <span class="v-ic">📷</span>
+          <span>LIVE CAMERA</span>
+        </button>
+        <button type="button" class="vision-btn green" id="shareScreenBtn">
+          <span class="v-ic">🖥️</span>
+          <span>SHARE SCREEN</span>
+        </button>
+      </div>
+
+      <!-- Live Transcript Card -->
+      <div class="card transcript-card" id="transcriptCard" title="Click to open Chat">
+        <div class="transcript-head">
+          <span class="label">TRANSCRIPT</span>
+          <div class="pill" id="pill"><i class="dot"></i><span id="pillText">Standby</span></div>
+        </div>
+        <div class="transcript-cols">
+          <div class="t-col">
+            <span class="t-who cyan">OMNI</span>
+            <p class="t-text" id="transcriptOmni">Ready for Mubarak Sir...</p>
+          </div>
+          <div class="t-sep"></div>
+          <div class="t-col">
+            <span class="t-who orange">YOU</span>
+            <p class="t-text" id="transcriptYou">Tap Mic or START AI...</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- Centerpiece Circuit-Linked Hologram Hub -->
+      <div class="circuit-hub" id="circuitHub">
+        <svg class="circuit-svg" id="circuitSvg" aria-hidden="true"></svg>
+
+        <!-- Left Stack: 4 Chamfered Tech Node Buttons -->
+        <div class="nodes-col">
+          <button type="button" class="tech-node cyan" id="nodeMemory">
+            <i class="node-dot"></i>
+            <span>MEMORY</span>
+          </button>
+          <button type="button" class="tech-node orange" id="nodeChat">
+            <i class="node-dot"></i>
+            <span>CHAT</span>
+          </button>
+          <button type="button" class="tech-node green" id="nodeSoul">
+            <i class="node-dot"></i>
+            <span>SOUL</span>
+          </button>
+          <button type="button" class="tech-node silver" id="nodeSetting">
+            <i class="node-dot"></i>
+            <span>SETTING</span>
+          </button>
+        </div>
+
+        <!-- Right Stack: [ Orb | Female | Male ] + Circular Viewport + Controls -->
+        <div class="holo-col">
+          <div class="avatar-pill" id="avatarChips">
+            <button type="button" class="av-chip on" data-av="ORB">Orb</button>
+            <button type="button" class="av-chip" data-av="aria.jpg">Female</button>
+            <button type="button" class="av-chip" data-av="archer.jpg">Male</button>
+          </div>
+
+          <div class="holo-circle" id="holoCircle">
+            <div class="stage" id="stage">
+              <canvas id="orb"></canvas>
+              <img id="avatar" alt="Hologram Avatar" src="/aria.jpg" hidden>
+              <canvas id="avatarCanvas" hidden></canvas>
+              <div class="scan"></div>
+            </div>
+          </div>
+
+          <div class="holo-controls">
+            <button type="button" class="start-ai-btn" id="startAiBtn">
+              <i class="start-dot" id="startAiDot"></i>
+              <span id="startAiLabel">START AI</span>
+            </button>
+            <button type="button" class="mic" id="mic" title="Start / Stop Continuous Voice" aria-label="Toggle Continuous Voice" aria-pressed="false">
+              <span class="mic-ring"></span>
+              <svg class="mic-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="9" y="3" width="6" height="11" rx="3"></rect>
+                <path d="M5 11a7 7 0 0 0 14 0"></path>
+                <line x1="12" y1="18" x2="12" y2="21"></line>
+                <line x1="8" y1="21" x2="16" y2="21"></line>
+              </svg>
+            </button>
+          </div>
+
+          <button type="button" class="float-hud-btn desktop-only" id="floatBtn">
+            <span>⧉</span>
+            <span>FLOAT HUD</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Bottom Twin Intelligence Cards -->
+      <div class="twin-cards">
+        <div class="card twin-card cyan-border" id="cardTelemetry">
+          <div class="twin-head">
+            <span class="label">PC TELEMETRY</span>
+            <span class="twin-arrow">›</span>
+          </div>
+          <div class="mini-rings">
+            <div class="mini-ring" id="r-cpu"><b>--</b><small>CPU</small></div>
+            <div class="mini-ring" id="r-ram"><b>--</b><small>RAM</small></div>
+            <div class="mini-ring" id="r-disk"><b>--</b><small>DISK</small></div>
+            <div class="mini-ring" id="r-bat"><b>--</b><small>BATT</small></div>
+          </div>
+          <div class="meta-line" id="meta">—</div>
+        </div>
+
+        <div class="card twin-card orange-border" id="cardSquad">
+          <div class="twin-head">
+            <span class="label orange-text">4-AGENT SQUAD</span>
+            <span class="twin-arrow orange-text">›</span>
+          </div>
+          <div class="mini-squad" id="squad"></div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- MODAL: CHAT -->
+  <div class="overlay" id="chatOverlay" hidden>
+    <div class="modal chat-modal">
+      <div class="modal-head">
+        <h3>OMNI CHAT &amp; COMMAND</h3>
+        <div style="display:flex;align-items:center;gap:10px;">
+          <span class="label dim" id="voiceBadge">🎙️ Fenrir</span>
+          <button class="btn ghost small-btn" id="chatCloseBtn" type="button">✕ CLOSE</button>
+        </div>
+      </div>
+
+      <div class="chat" id="chat">
+        <div class="empty" id="chatEmpty">
+          <b>Mubarak Sir, OMNI AI প্রস্তুত।</b><br><br>
+          নিচে লিখুন বা মাইক্রোফোন দিয়ে কন্টিনিউয়াস কথা বলুন!
+        </div>
+      </div>
+
+      <form class="composer" id="composer" autocomplete="off">
+        <button type="button" class="lang" id="lang" title="Switch Speech Language">BN</button>
+        <input id="input" placeholder="Command OMNI PC (মুখে বলুন বা লিখুন)..." enterkeyhint="send">
+        <button type="submit" class="send" id="send" aria-label="Send">➤</button>
+        <button type="button" class="stop" id="stop" aria-label="Stop Action" hidden>■</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: SHARE SCREEN LIVE VISION PREVIEW -->
+  <div class="overlay" id="screenShareOverlay" hidden>
+    <div class="modal wide-modal" style="text-align: center;">
+      <div class="modal-head">
+        <h3>SPECTRA-VISION • LIVE SCREEN CAPTURE</h3>
+        <button class="btn ghost small-btn" id="screenShareCloseBtn" type="button">✕ CLOSE</button>
+      </div>
+      <p style="margin-bottom: 10px;">ওমনি বর্তমানে আপনার পিসির স্ক্রিনের এই দৃশ্যটি দেখছে ও বিশ্লেষণ করছে:</p>
+      <div style="position: relative; width: 100%; max-height: 420px; overflow: hidden; border-radius: 12px; border: 1px solid var(--line); background: #020506;">
+        <img id="screenShareImg" alt="Live Screen Snapshot" style="width: 100%; height: auto; display: block; object-fit: contain;">
+        <div class="scan"></div>
+      </div>
+      <div class="err" id="screenShareStatus" style="margin-top: 10px; color: var(--p);">স্ক্রিনশট প্রসেস হচ্ছে...</div>
+      <div class="row" style="margin-top: 14px;">
+        <button class="btn ghost" id="screenShareRefreshBtn" type="button">🔄 REFRESH SNAPSHOT</button>
+        <button class="btn" id="screenShareAskBtn" type="button">💬 ASK ABOUT SCREEN</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: LOG -->
+  <div class="overlay" id="logOverlay" hidden>
+    <div class="modal wide-modal">
+      <div class="modal-head">
+        <h3>OMNI TERMINAL LOGS</h3>
+        <button class="btn ghost small-btn" id="clearLogBtn" type="button">CLEAR</button>
+      </div>
+      <div class="log modal-log" id="log"></div>
+      <div class="row" style="margin-top: 12px;">
+        <button class="btn" id="logCloseBtn" type="button">CLOSE</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: MEMORY -->
+  <div class="overlay" id="memoryOverlay" hidden>
+    <div class="modal wide-modal">
+      <h3>MEMORY CORE &amp; NOTES</h3>
+      <p style="margin-bottom: 10px;">গুরুত্বপূর্ণ তথ্য, কমান্ড নোট বা ফ্যাক্টস এখানে সেভ রাখুন — ব্রাউজারে সংরক্ষিত থাকবে।</p>
+      <div class="url-row" style="margin-bottom: 12px;">
+        <input id="memoryNoteInput" placeholder="নতুন মেমোরি বা নোট লিখুন...">
+        <button class="btn" id="addMemoryBtn" type="button">SAVE</button>
+      </div>
+      <div id="memoryList" class="memory-list"></div>
+      <div class="row" style="margin-top: 14px;">
+        <button class="btn" id="memoryCloseBtn" type="button">CLOSE</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: SOUL -->
+  <div class="overlay" id="soulOverlay" hidden>
+    <div class="modal" style="max-width: 680px; max-height: 88vh; display: flex; flex-direction: column;">
+      <h3>SOUL • 30 GOOGLE AI STUDIO VOICES &amp; THEME</h3>
+      <p style="margin-bottom: 10px;">ভয়েস মডেল, ৩০টি প্রিবিল্ট ভয়েস ও হোলোগ্রাম কালার থিম পরিবর্তন করুন।</p>
+
+      <div style="display: flex; flex-direction: column; gap: 10px; margin-bottom: 10px;">
+        <div class="label dim">HOLOGRAM AURA THEME</div>
+        <div class="chips" id="soulThemeChips" style="justify-content: flex-start; margin-top: 0;"></div>
+
+        <div class="label dim" style="margin-top: 4px;">TTS MODEL</div>
+        <select id="ttsModelSelect" class="select-box"></select>
+
+        <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+          <span class="label dim" style="margin-right: 4px;">FILTER:</span>
+          <button type="button" class="chip on" data-vfilter="ALL">ALL (30)</button>
+          <button type="button" class="chip" data-vfilter="Female">Female (14)</button>
+          <button type="button" class="chip" data-vfilter="Male">Male (16)</button>
+        </div>
+      </div>
+
+      <div id="voiceGrid" class="voice-grid"></div>
+      <div class="err" id="voiceStatus" style="margin-top: 10px; color: var(--p);"></div>
+
+      <div class="row" style="margin-top: 12px;">
+        <button class="btn ghost" id="voicePreviewBtn" type="button">▶ PREVIEW</button>
+        <button class="btn ghost" id="soulCloseBtn" type="button">CLOSE</button>
+        <button class="btn" id="voiceSave" type="button">SAVE VOICE</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: SETTING -->
+  <div class="overlay" id="settingOverlay" hidden>
+    <div class="modal remote-modal" style="max-height: 90vh; overflow-y: auto;">
+      <h3>SETTING • API KEY &amp; MOBILE REMOTE</h3>
+
+      <div class="desktop-only" style="margin-bottom: 16px; padding-bottom: 14px; border-bottom: 1px solid var(--line);">
+        <div class="label" style="margin-bottom: 8px;">GEMINI NEURAL CORE API KEY</div>
+        <div class="url-row">
+          <input id="keyInput" type="password" placeholder="AIzaSy... (পিসিতে লোকালি এনক্রিপ্টেড থাকবে)" autocomplete="off">
+          <button class="btn" id="keySave" type="button">ACTIVATE</button>
+        </div>
+        <div class="err" id="keyErr"></div>
+      </div>
+
+      <div class="desktop-only">
+        <div class="label" style="margin-bottom: 8px;">MOBILE REMOTE CONTROL (QR + URL + 6-DIGIT CODE)</div>
+        <div class="remote-grid">
+          <div class="qr-box">
+            <img id="remoteQrImg" alt="Scan QR Code to control OMNI PC">
+            <small>স্ক্যান করলেই ফোনে অটো ওপেন হবে</small>
+          </div>
+          <div class="remote-details">
+            <div class="label dim">6-DIGIT ACCESS CODE</div>
+            <div class="pin-row">
+              <div class="pin-box" id="remotePinText">------</div>
+              <button class="btn ghost" id="refreshPinBtn" type="button">↻ NEW</button>
+            </div>
+            <div class="label dim" style="margin-top: 8px;">CONNECTION URL</div>
+            <div class="url-row">
+              <input id="remoteUrlText" readonly>
+              <button class="btn" id="copyRemoteUrlBtn" type="button">COPY</button>
+            </div>
+            <div class="remote-meta" id="remoteLanInfo">Wi-Fi URL: —</div>
+
+            <div class="tunnel-box">
+              <div class="label dim">OUTSIDE ACCESS (MOBILE DATA &amp; MIC)</div>
+              <div class="tunnel-status" id="tunnelStatusText">Local Wi-Fi Active</div>
+              <button class="btn ghost big" id="toggleTunnelBtn" type="button" style="margin-top: 8px;">🌐 ENABLE OUTSIDE LINK (HTTPS)</button>
+            </div>
+            <div class="remote-meta" id="remoteSessionsText">Connected phones: 0</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="row" style="margin-top: 16px;">
+        <button class="btn" id="settingCloseBtn" type="button">CLOSE</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: LIVE CAMERA PREVIEW -->
+  <div class="overlay" id="cameraOverlay" hidden>
+    <div class="modal" style="max-width: 560px; text-align: center;">
+      <h3>LIVE CAMERA HUD</h3>
+      <video id="cameraVideo" autoplay playsinline muted style="width: 100%; max-height: 320px; border-radius: 14px; background: #020506; border: 1px solid var(--line);"></video>
+      <div class="err" id="cameraStatus" style="color: var(--p);">ক্যামেরা চালু হচ্ছে...</div>
+      <div class="row" style="margin-top: 12px;">
+        <button class="btn" id="cameraCloseBtn" type="button">CLOSE CAMERA</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MOBILE 6-DIGIT PIN LOGIN OVERLAY -->
+  <div class="overlay" id="pinOverlay" hidden>
+    <div class="modal" style="max-width: 400px; text-align: center;">
+      <h3>OMNI REMOTE ACCESS</h3>
+      <p>Mubarak Sir, পিসির সাথে কানেক্ট হতে পিসিতে দেখানো <strong>৬ সংখ্যার কোডটি</strong> দিন।</p>
+      <input id="pinLoginInput" type="tel" inputmode="numeric" maxlength="6" placeholder="••••••" autocomplete="one-time-code" style="text-align: center; font-family: Orbitron, sans-serif; font-size: 26px; letter-spacing: 0.4em;">
+      <div class="err" id="pinLoginErr"></div>
+      <button class="btn big" id="pinLoginBtn" type="button">CONNECT TO PC</button>
+    </div>
+  </div>
+
+  <!-- GUARDIAN APPROVAL MODAL -->
+  <div class="overlay" id="approveOverlay" hidden>
+    <div class="modal warn">
+      <h3>GUARDIAN-CORE • APPROVAL REQUIRED</h3>
+      <p id="approveText">—</p>
+      <div class="row">
+        <button class="btn ghost" id="denyBtn">DENY</button>
+        <button class="btn danger" id="allowBtn">ALLOW</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" hidden></div>
+</div>
+
+<script>window.__OMNI_TOKEN__ = "__OMNI_TOKEN__";</script>
+<script src="/app.js?v=20261221_6"></script>
+</body>
+</html>

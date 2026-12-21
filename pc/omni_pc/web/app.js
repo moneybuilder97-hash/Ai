@@ -1,0 +1,1866 @@
+/* OMNI PC Web Client - Live Screen Share Preview Modal + Circuit HUD + Iron-Man SFX */
+(() => {
+  const isRemote = Boolean(window.__OMNI_REMOTE__);
+  let token = (window.__OMNI_TOKEN__ && window.__OMNI_TOKEN__ !== "__OMNI_TOKEN__")
+    ? window.__OMNI_TOKEN__
+    : "";
+
+  if (isRemote) {
+    document.body.classList.add("is-remote");
+    const savedRemote = localStorage.getItem("omni_remote_token") || "";
+    if (!token && savedRemote) token = savedRemote;
+  }
+
+  function getHeaders(includeJson = true) {
+    const h = { "X-Omni-Token": token };
+    if (includeJson) h["Content-Type"] = "application/json";
+    return h;
+  }
+
+  const THEMES = [
+    { id: "JARVIS_CYAN", name: "Jarvis Cyan", p: "#00E5FF", s: "#2979FF", h: "#A8F9FF" },
+    { id: "STARK_GOLD", name: "Stark Gold", p: "#FFB800", s: "#FF6D00", h: "#FFE57F" },
+    { id: "QUANTUM_PURPLE", name: "Quantum Purple", p: "#B026FF", s: "#651FFF", h: "#E1B5FF" },
+    { id: "EMERALD_MATRIX", name: "Emerald Matrix", p: "#00FF88", s: "#00BFA5", h: "#B9F6CA" },
+    { id: "CRIMSON_FURY", name: "Crimson Fury", p: "#FF2A54", s: "#FF6B6B", h: "#FFB3C1" }
+  ];
+  let themeIdx = Number(localStorage.getItem("omni_theme_idx") || 0) % THEMES.length;
+
+  // DOM Elements
+  const phoneEl = document.getElementById("phone");
+  const floatDragHandle = document.getElementById("floatDragHandle");
+  const floatPinBtn = document.getElementById("floatPinBtn");
+  const expandBtn = document.getElementById("expandBtn");
+  const restartBtn = document.getElementById("restartBtn");
+  const brandTag = document.getElementById("brandTag");
+  const voiceMuteBtn = document.getElementById("voiceMuteBtn");
+  const battText = document.getElementById("battText");
+  const logBtn = document.getElementById("logBtn");
+  const audioUnlockBanner = document.getElementById("audioUnlockBanner");
+
+  const modesContainer = document.getElementById("modes");
+  const liveCameraBtn = document.getElementById("liveCameraBtn");
+  const shareScreenBtn = document.getElementById("shareScreenBtn");
+
+  const transcriptCard = document.getElementById("transcriptCard");
+  const pill = document.getElementById("pill");
+  const pillText = document.getElementById("pillText");
+  const transcriptOmni = document.getElementById("transcriptOmni");
+  const transcriptYou = document.getElementById("transcriptYou");
+
+  const circuitHub = document.getElementById("circuitHub");
+  const circuitSvg = document.getElementById("circuitSvg");
+  const nodeMemory = document.getElementById("nodeMemory");
+  const nodeChat = document.getElementById("nodeChat");
+  const nodeSoul = document.getElementById("nodeSoul");
+  const nodeSetting = document.getElementById("nodeSetting");
+
+  const avatarChips = document.getElementById("avatarChips");
+  const holoCircle = document.getElementById("holoCircle");
+  const orbCanvas = document.getElementById("orb");
+  const avatarImg = document.getElementById("avatar");
+  const avatarCanvas = document.getElementById("avatarCanvas");
+  const startAiBtn = document.getElementById("startAiBtn");
+  const startAiLabel = document.getElementById("startAiLabel");
+  const mic = document.getElementById("mic");
+  const floatBtn = document.getElementById("floatBtn");
+  const floatChatBtn = document.getElementById("floatChatBtn");
+
+  const cardTelemetry = document.getElementById("cardTelemetry");
+  const cardSquad = document.getElementById("cardSquad");
+  const squadContainer = document.getElementById("squad");
+
+  // Modals
+  const chatOverlay = document.getElementById("chatOverlay");
+  const chatCloseBtn = document.getElementById("chatCloseBtn");
+  const voiceBadge = document.getElementById("voiceBadge");
+  const chat = document.getElementById("chat");
+  const chatEmpty = document.getElementById("chatEmpty");
+  const composer = document.getElementById("composer");
+  const langBtn = document.getElementById("lang");
+  const input = document.getElementById("input");
+  const sendBtn = document.getElementById("send");
+  const stopBtn = document.getElementById("stop");
+
+  const screenShareOverlay = document.getElementById("screenShareOverlay");
+  const screenShareImg = document.getElementById("screenShareImg");
+  const screenShareStatus = document.getElementById("screenShareStatus");
+  const screenShareCloseBtn = document.getElementById("screenShareCloseBtn");
+  const screenShareRefreshBtn = document.getElementById("screenShareRefreshBtn");
+  const screenShareAskBtn = document.getElementById("screenShareAskBtn");
+
+  const logOverlay = document.getElementById("logOverlay");
+  const logContainer = document.getElementById("log");
+  const clearLogBtn = document.getElementById("clearLogBtn");
+  const logCloseBtn = document.getElementById("logCloseBtn");
+
+  const memoryOverlay = document.getElementById("memoryOverlay");
+  const memoryNoteInput = document.getElementById("memoryNoteInput");
+  const addMemoryBtn = document.getElementById("addMemoryBtn");
+  const memoryList = document.getElementById("memoryList");
+  const memoryCloseBtn = document.getElementById("memoryCloseBtn");
+
+  const soulOverlay = document.getElementById("soulOverlay");
+  const soulThemeChips = document.getElementById("soulThemeChips");
+  const ttsModelSelect = document.getElementById("ttsModelSelect");
+  const voiceGrid = document.getElementById("voiceGrid");
+  const voiceStatus = document.getElementById("voiceStatus");
+  const voicePreviewBtn = document.getElementById("voicePreviewBtn");
+  const soulCloseBtn = document.getElementById("soulCloseBtn");
+  const voiceSave = document.getElementById("voiceSave");
+
+  const settingOverlay = document.getElementById("settingOverlay");
+  const keyInput = document.getElementById("keyInput");
+  const keySave = document.getElementById("keySave");
+  const keyErr = document.getElementById("keyErr");
+  const remoteQrImg = document.getElementById("remoteQrImg");
+  const remotePinText = document.getElementById("remotePinText");
+  const refreshPinBtn = document.getElementById("refreshPinBtn");
+  const remoteUrlText = document.getElementById("remoteUrlText");
+  const copyRemoteUrlBtn = document.getElementById("copyRemoteUrlBtn");
+  const remoteLanInfo = document.getElementById("remoteLanInfo");
+  const tunnelStatusText = document.getElementById("tunnelStatusText");
+  const toggleTunnelBtn = document.getElementById("toggleTunnelBtn");
+  const remoteSessionsText = document.getElementById("remoteSessionsText");
+  const settingCloseBtn = document.getElementById("settingCloseBtn");
+
+  const cameraOverlay = document.getElementById("cameraOverlay");
+  const cameraVideo = document.getElementById("cameraVideo");
+  const cameraStatus = document.getElementById("cameraStatus");
+  const cameraCloseBtn = document.getElementById("cameraCloseBtn");
+
+  const pinOverlay = document.getElementById("pinOverlay");
+  const pinLoginInput = document.getElementById("pinLoginInput");
+  const pinLoginErr = document.getElementById("pinLoginErr");
+  const pinLoginBtn = document.getElementById("pinLoginBtn");
+
+  const approveOverlay = document.getElementById("approveOverlay");
+  const approveText = document.getElementById("approveText");
+  const allowBtn = document.getElementById("allowBtn");
+  const denyBtn = document.getElementById("denyBtn");
+  const toast = document.getElementById("toast");
+
+  if (isRemote && brandTag) brandTag.textContent = "MOBILE";
+
+  let currentApprovalId = null;
+  let voiceLang = "bn-BD";
+  let recognition = null;
+  let speechText = "";
+  let speechTimer = null;
+  const seenChat = new Set();
+  const pendingVoice = new Set();
+  const chatKey = (c) => `${c.role}|${c.t}|${c.text}`;
+  let continuousMicMode = false;
+  let isListening = false;
+  let isBusy = false;
+  let isSpeakingAudio = false;
+  let speakingStartedAt = 0;
+  let micRestartTimer = null;
+  let currentMode = "ASSISTANT";
+  let eventSource = null;
+  let cameraStream = null;
+
+  let isFloatMode = false;
+  let isPinnedTopmost = true;
+  let currentTunnelStatus = "OFF";
+
+  const renderedKeys = [];
+  const playedAudioIds = new Set();
+  let pendingMobileAudioId = null;
+
+  let currentTtsModel = "gemini-3.8-flash-lite-tts";
+  let currentTtsVoice = "Fenrir";
+  let draftTtsModel = currentTtsModel;
+  let draftTtsVoice = currentTtsVoice;
+  let voiceFilter = "ALL";
+  let allModels = [];
+  let allVoices = [];
+  let isVoiceMuted = localStorage.getItem("omni_voice_muted") === "1";
+
+  let activeAudioSource = null;
+  let activeHtmlAudio = null;
+  let activeHtmlAudioUrl = null;
+  let activeTtsAbort = null;
+  // Lip-sync: live analyser tapped into the TTS playback graph (real voice energy → mouth).
+  let ttsAnalyser = null;
+  let ttsAnalyserData = null;
+  let avatarMouthOpen = 0;
+  // Set when the user intentionally stops/pauses listening so the trailing
+  // recognition "onend" event does NOT commit half-heard text as a command.
+  let suppressNextCommit = false;
+  let sessionFinalText = "";
+
+  // =========================================================================
+  // SHARED AUDIO CONTEXT + IRON MAN JARVIS SFX
+  // =========================================================================
+  let sharedAudioCtx = null;
+  let sharedCompressor = null;
+  let sharedNoiseBuf = null;
+
+  function getOrCreateAudioCtx(allowEvenIfMuted = false) {
+    if (isVoiceMuted && !allowEvenIfMuted) return null;
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!sharedAudioCtx) {
+      try {
+        sharedAudioCtx = new AudioCtx();
+        const comp = sharedAudioCtx.createDynamicsCompressor();
+        comp.threshold.value = -14;
+        comp.knee.value = 18;
+        comp.ratio.value = 5;
+        comp.attack.value = 0.004;
+        comp.release.value = 0.12;
+        const g = sharedAudioCtx.createGain();
+        g.gain.value = 0.94;
+        comp.connect(g);
+        g.connect(sharedAudioCtx.destination);
+        sharedCompressor = comp;
+
+        const len = Math.floor(sharedAudioCtx.sampleRate * 1.5);
+        sharedNoiseBuf = sharedAudioCtx.createBuffer(1, len, sharedAudioCtx.sampleRate);
+        const ch = sharedNoiseBuf.getChannelData(0);
+        for (let i = 0; i < len; i++) ch[i] = Math.random() * 2 - 1;
+      } catch (_) {
+        return null;
+      }
+    }
+    return sharedAudioCtx;
+  }
+
+  async function unlockAudioEngine() {
+    const c = getOrCreateAudioCtx(true);
+    if (!c) return false;
+    if (c.state === "suspended") {
+      try { await c.resume(); } catch (_) {}
+    }
+    if (c.state === "running") {
+      if (audioUnlockBanner) audioUnlockBanner.hidden = true;
+      if (pendingMobileAudioId && !isVoiceMuted) {
+        const aid = pendingMobileAudioId;
+        pendingMobileAudioId = null;
+        playCachedAudio(aid);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  document.addEventListener("pointerdown", () => { unlockAudioEngine(); }, { once: true });
+  document.addEventListener("keydown", () => { unlockAudioEngine(); }, { once: true });
+  if (audioUnlockBanner) {
+    audioUnlockBanner.addEventListener("click", async () => {
+      await unlockAudioEngine();
+      JarvisSfx.playUplinkConfirm();
+    });
+  }
+
+  const JarvisSfx = (() => {
+    let voiceIdx = 0;
+    let wakeIdx = 0;
+    let sleepIdx = 0;
+    let scanIdx = 0;
+    let portalIdx = 0;
+    let clickIdx = 0;
+    let typeIdx = 0;
+    let scrollIdx = 0;
+    let morphIdx = 0;
+    let lastScanAt = 0;
+
+    function readyCtx() {
+      if (isVoiceMuted) return null;
+      const c = getOrCreateAudioCtx(false);
+      if (!c) return null;
+      if (c.state === "suspended") c.resume().catch(() => {});
+      return c;
+    }
+
+    function tone(c, type, f0, f1, offset, dur, peak) {
+      const t0 = c.currentTime + offset;
+      const t1 = t0 + Math.max(0.03, dur);
+      const osc = c.createOscillator();
+      const gain = c.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(Math.max(32, f0), t0);
+      if (f1 !== f0) osc.frequency.exponentialRampToValueAtTime(Math.max(32, f1), t1);
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(peak, t0 + Math.min(0.016, dur * 0.28));
+      gain.gain.exponentialRampToValueAtTime(0.0001, t1);
+      osc.connect(gain);
+      gain.connect(sharedCompressor || c.destination);
+      osc.start(t0);
+      osc.stop(t1 + 0.02);
+    }
+
+    function fmBell(c, carrierHz, modHz, modDepth, offset, dur, peak) {
+      const t0 = c.currentTime + offset;
+      const t1 = t0 + Math.max(0.04, dur);
+      const carrier = c.createOscillator();
+      const mod = c.createOscillator();
+      const modGain = c.createGain();
+      const outGain = c.createGain();
+      carrier.type = "sine";
+      carrier.frequency.setValueAtTime(carrierHz, t0);
+      mod.type = "sine";
+      mod.frequency.setValueAtTime(modHz, t0);
+      modGain.gain.setValueAtTime(modDepth, t0);
+      modGain.gain.exponentialRampToValueAtTime(1, t1);
+      outGain.gain.setValueAtTime(0.0001, t0);
+      outGain.gain.linearRampToValueAtTime(peak, t0 + 0.012);
+      outGain.gain.exponentialRampToValueAtTime(0.0001, t1);
+      mod.connect(modGain);
+      modGain.connect(carrier.frequency);
+      carrier.connect(outGain);
+      outGain.connect(sharedCompressor || c.destination);
+      mod.start(t0);
+      carrier.start(t0);
+      mod.stop(t1 + 0.02);
+      carrier.stop(t1 + 0.02);
+    }
+
+    function whoosh(c, fStart, fEnd, qVal, offset, dur, peak) {
+      if (!sharedNoiseBuf) return;
+      const t0 = c.currentTime + offset;
+      const t1 = t0 + Math.max(0.05, dur);
+      const src = c.createBufferSource();
+      src.buffer = sharedNoiseBuf;
+      const filter = c.createBiquadFilter();
+      filter.type = "bandpass";
+      filter.Q.setValueAtTime(qVal, t0);
+      filter.frequency.setValueAtTime(Math.max(80, fStart), t0);
+      filter.frequency.exponentialRampToValueAtTime(Math.max(80, fEnd), t1);
+      const gain = c.createGain();
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(peak, t0 + dur * 0.35);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t1);
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(sharedCompressor || c.destination);
+      src.start(t0);
+      src.stop(t1 + 0.02);
+    }
+
+    function playVoiceComm() {
+      const c = readyCtx();
+      if (!c) return;
+      const v = voiceIdx % 5;
+      voiceIdx++;
+      if (v === 0) {
+        tone(c, "sine", 110, 130, 0.0, 0.26, 0.20);
+        fmBell(c, 587.3, 880, 140, 0.01, 0.15, 0.15);
+      } else if (v === 1) {
+        whoosh(c, 450, 2200, 5.5, 0.0, 0.17, 0.13);
+        tone(c, "triangle", 146.8, 164.8, 0.0, 0.24, 0.15);
+      } else if (v === 2) {
+        tone(c, "sine", 98, 120, 0.0, 0.22, 0.18);
+        [523.3, 659.3, 784.0, 1046.5].forEach((hz, i) => fmBell(c, hz, hz * 1.5, 90, i * 0.04, 0.13, 0.13));
+      } else if (v === 3) {
+        tone(c, "sine", 130.8, 130.8, 0.0, 0.22, 0.18);
+        fmBell(c, 932.3, 1864, 170, 0.02, 0.11, 0.15);
+      } else {
+        whoosh(c, 1800, 620, 4.5, 0.0, 0.15, 0.12);
+        tone(c, "sine", 164.8, 220.0, 0.0, 0.22, 0.17);
+      }
+    }
+
+    function playMicWake() {
+      const c = readyCtx();
+      if (!c) return;
+      whoosh(c, 320, 2800, 4.5, 0.0, 0.22, 0.17);
+      tone(c, "sine", 110, 240, 0.0, 0.24, 0.21);
+    }
+
+    function playMicSleep() {
+      const c = readyCtx();
+      if (!c) return;
+      whoosh(c, 2200, 280, 4.5, 0.0, 0.25, 0.15);
+      tone(c, "sine", 780, 160, 0.0, 0.25, 0.19);
+    }
+
+    function playScanPulse() {
+      const c = readyCtx();
+      if (!c) return;
+      const now = performance.now();
+      if (now - lastScanAt < 450) return;
+      lastScanAt = now;
+      [1080, 1440, 1860].forEach((hz, i) => tone(c, "sine", hz, hz * 1.08, i * 0.055, 0.06, 0.13));
+    }
+
+    function playPortalOpen() {
+      const c = readyCtx();
+      if (!c) return;
+      whoosh(c, 260, 3400, 3.8, 0.0, 0.28, 0.19);
+      tone(c, "sine", 95, 190, 0.0, 0.28, 0.22);
+    }
+
+    function playClickBlip() {
+      const c = readyCtx();
+      if (!c) return;
+      tone(c, "sine", 1380, 2070, 180, 0.0, 0.07, 0.16);
+    }
+
+    function playTypeChime() {
+      const c = readyCtx();
+      if (!c) return;
+      tone(c, "sine", 1046, 1180, 0.0, 0.04, 0.045);
+    }
+
+    function playScrollGlide() {
+      const c = readyCtx();
+      if (!c) return;
+      whoosh(c, 1800, 380, 4.0, 0.0, 0.20, 0.17);
+    }
+
+    function playHoloMorph() {
+      const c = readyCtx();
+      if (!c) return;
+      whoosh(c, 280, 1900, 4.5, 0.0, 0.26, 0.17);
+    }
+
+    function playGuardianAlert() {
+      const c = readyCtx();
+      if (!c) return;
+      tone(c, "sine", 95, 75, 0.0, 0.34, 0.20);
+      fmBell(c, 880, 660, 220, 0.0, 0.14, 0.18);
+    }
+
+    function playUplinkConfirm() {
+      const c = readyCtx();
+      if (!c) return;
+      fmBell(c, 659.3, 988, 120, 0.0, 0.11, 0.15);
+      fmBell(c, 1318.5, 1978, 140, 0.14, 0.20, 0.16);
+    }
+
+    return {
+      playVoiceComm, playMicWake, playMicSleep, playScanPulse,
+      playPortalOpen, playClickBlip, playTypeChime, playScrollGlide,
+      playHoloMorph, playGuardianAlert, playUplinkConfirm
+    };
+  })();
+
+  // ---- CIRCUIT TRACES RENDERER ----
+  const TRACE_COLORS = ["#00E5FF", "#FF9100", "#00E676", "#90A4AE"];
+
+  function drawCircuitTraces() {
+    if (!circuitSvg || !circuitHub || !holoCircle) return;
+    if (isFloatMode) { circuitSvg.innerHTML = ""; return; }
+    const hubRect = circuitHub.getBoundingClientRect();
+    const circleRect = holoCircle.getBoundingClientRect();
+    if (hubRect.width < 20 || circleRect.width < 20) return;
+
+    const nodes = [nodeMemory, nodeChat, nodeSoul, nodeSetting];
+    const cx = circleRect.left + circleRect.width * 0.5 - hubRect.left;
+    const cy = circleRect.top + circleRect.height * 0.5 - hubRect.top;
+    const r = circleRect.width * 0.5;
+    const anglesDeg = [-145, -162, 162, 145];
+
+    let svgMarkup = "";
+    nodes.forEach((nodeEl, i) => {
+      if (!nodeEl) return;
+      const nr = nodeEl.getBoundingClientRect();
+      const sx = nr.right - hubRect.left;
+      const sy = nr.top + nr.height * 0.5 - hubRect.top;
+      const rad = (anglesDeg[i] * Math.PI) / 180;
+      const ex = cx + Math.cos(rad) * r;
+      const ey = cy + Math.sin(rad) * r;
+      const dx = Math.max(10, ex - sx);
+      const m1x = sx + dx * 0.36;
+      const m2x = sx + dx * 0.68;
+      const d = `M ${sx.toFixed(1)} ${sy.toFixed(1)} L ${m1x.toFixed(1)} ${sy.toFixed(1)} L ${m2x.toFixed(1)} ${ey.toFixed(1)} L ${ex.toFixed(1)} ${ey.toFixed(1)}`;
+      const col = TRACE_COLORS[i];
+
+      svgMarkup += `<path d="${d}" fill="none" stroke="${col}" stroke-opacity="0.22" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>`;
+      svgMarkup += `<path d="${d}" fill="none" stroke="${col}" stroke-opacity="0.85" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>`;
+      svgMarkup += `<circle r="3" fill="${col}"><animateMotion dur="2.2s" begin="${(i * 0.45).toFixed(2)}s" repeatCount="indefinite" path="${d}"/></circle>`;
+    });
+    circuitSvg.innerHTML = svgMarkup;
+  }
+
+  // ---- 3D ORB RENDERER ----
+  const orbCtx = orbCanvas.getContext("2d");
+  let orbParticles = [];
+  const PARTICLE_COUNT = 580;
+
+  function initOrb() {
+    orbParticles = [];
+    const golden = Math.PI * (3 - Math.sqrt(5));
+    const pal = ["#00E5FF", "#FF9100", "#38BDF8", "#F43F5E", "#00E676", "#00E5FF", "#38BDF8"];
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      const norm = i / (PARTICLE_COUNT - 1);
+      const y = 1 - norm * 2;
+      const r = Math.sqrt(Math.max(0, 1 - y * y));
+      const theta = golden * i;
+      const shell = 0.95 + Math.random() * 0.06;
+      orbParticles.push({
+        x: Math.cos(theta) * r * shell,
+        y: y * shell,
+        z: Math.sin(theta) * r * shell,
+        color: pal[i % pal.length],
+        sizeWeight: Math.random(),
+        phase: Math.random() * Math.PI * 2,
+        isHalo: i % 4 === 0
+      });
+    }
+  }
+
+  function resizeOrb() {
+    const parent = orbCanvas.parentElement;
+    if (!parent) return;
+    const rect = parent.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    if (rect.width > 0 && rect.height > 0) {
+      orbCanvas.width = rect.width * dpr;
+      orbCanvas.height = rect.height * dpr;
+    }
+    drawCircuitTraces();
+  }
+  window.addEventListener("resize", resizeOrb);
+
+  let orbTime = 0;
+  function renderOrb() {
+    const w = orbCanvas.width;
+    const h = orbCanvas.height;
+    orbTime += 0.016;
+    if (w > 0 && h > 0) {
+      orbCtx.clearRect(0, 0, w, h);
+      if (avatarImg.hidden) {
+        const cx = w / 2;
+        const cy = h / 2;
+        const voiceBoost = isSpeakingAudio ? 0.12 : (isListening ? 0.06 : 0);
+        const radius = Math.min(w, h) * (0.32 + voiceBoost * 0.15);
+        const spin = isSpeakingAudio ? 0.65 : (isListening ? 0.42 : 0.25);
+        const rotY = orbTime * spin;
+        const rotX = 0.10 + 0.06 * Math.sin(orbTime * 0.35);
+        const cosY = Math.cos(rotY);
+        const sinY = Math.sin(rotY);
+        const cosX = Math.cos(rotX);
+        const sinX = Math.sin(rotX);
+
+        const minDot = Math.max(1.0, w * 0.0035);
+        const maxDot = Math.max(2.2, w * 0.0078);
+
+        const projected = new Array(orbParticles.length);
+        for (let i = 0; i < orbParticles.length; i++) {
+          const p = orbParticles[i];
+          const pulse = 1 + (isSpeakingAudio ? 0.08 * Math.sin(orbTime * 6 + p.phase) : 0.015 * Math.sin(orbTime * 1.5 + p.phase));
+          const px0 = p.x * pulse;
+          const py0 = p.y * pulse;
+          const pz0 = p.z * pulse;
+          const rx = px0 * cosY + pz0 * sinY;
+          const rz1 = -px0 * sinY + pz0 * cosY;
+          const ry = py0 * cosX - rz1 * sinX;
+          const rz = py0 * sinX + rz1 * cosX;
+          const persp = 1 / (1 - rz * 0.14);
+          const zNorm = Math.max(0, Math.min(1, (rz + 1.02) / 2.04));
+          const twinkle = 0.85 + 0.15 * Math.sin(orbTime * 2 + p.phase);
+          const alpha = Math.max(0.18, Math.min(1, (0.22 + 0.76 * zNorm * zNorm) * twinkle));
+          const rad = (minDot + (maxDot - minDot) * (0.35 * p.sizeWeight + 0.65 * zNorm)) * persp;
+          projected[i] = { x: cx + rx * radius * persp, y: cy + ry * radius * persp, z: rz, rad, alpha, color: p.color, halo: p.isHalo };
+        }
+        projected.sort((a, b) => a.z - b.z);
+
+        for (let i = 0; i < projected.length; i++) {
+          const pt = projected[i];
+          orbCtx.fillStyle = pt.color;
+          if (pt.halo || pt.z > 0.45) {
+            orbCtx.globalAlpha = pt.alpha * 0.24;
+            orbCtx.beginPath();
+            orbCtx.arc(pt.x, pt.y, pt.rad * 1.9, 0, Math.PI * 2);
+            orbCtx.fill();
+          }
+          orbCtx.globalAlpha = pt.alpha;
+          orbCtx.beginPath();
+          orbCtx.arc(pt.x, pt.y, pt.rad, 0, Math.PI * 2);
+          orbCtx.fill();
+        }
+        orbCtx.globalAlpha = 1;
+      }
+    }
+    if (avatarCanvas && !avatarCanvas.hidden) drawAvatarFrame();
+    requestAnimationFrame(renderOrb);
+  }
+
+  // ---- AVATAR RENDERER: natural lip-sync (real voice energy), eye blink,
+  // ---- subtle head sway + breathing and a gentle hair-shimmer breeze.
+  // Rig coordinates measured on the actual portrait images (fractions of image size).
+  const AVATAR_RIGS = {
+    "aria.jpg": {
+      eyeL: [0.552, 0.311], eyeR: [0.645, 0.313], eyeRx: 0.030, eyeRy: 0.016,
+      mouth: [0.610, 0.434], mouthRx: 0.037, mouthRy: 0.014, chinY: 0.488,
+      hair: [0.05, 0.09, 0.60, 0.70],
+    },
+    "archer.jpg": {
+      eyeL: [0.532, 0.386], eyeR: [0.635, 0.379], eyeRx: 0.032, eyeRy: 0.017,
+      mouth: [0.604, 0.500], mouthRx: 0.041, mouthRy: 0.015, chinY: 0.575,
+      hair: [0.17, 0.07, 0.81, 0.42],
+    },
+  };
+  let avatarFile = "aria.jpg";
+  const avtCtx = avatarCanvas ? avatarCanvas.getContext("2d") : null;
+  const blinkAnim = { nextAt: 0, start: -1, dur: 185, again: false };
+
+  function scheduleNextBlink(now, quick) {
+    blinkAnim.start = -1;
+    blinkAnim.nextAt = now + (quick ? 260 + Math.random() * 140 : 2300 + Math.random() * 2500);
+  }
+  function currentBlink(now) {
+    if (blinkAnim.start < 0) {
+      if (!blinkAnim.nextAt) blinkAnim.nextAt = now + 1800;
+      if (now >= blinkAnim.nextAt) { blinkAnim.start = now; blinkAnim.dur = 165 + Math.random() * 50; }
+      else return 0;
+    }
+    const p = (now - blinkAnim.start) / blinkAnim.dur;
+    if (p >= 1) {
+      const wasDouble = blinkAnim.again;
+      blinkAnim.again = false;
+      // Occasionally a soft second blink follows the first, like a real person.
+      scheduleNextBlink(now, wasDouble === false && Math.random() < 0.16 ? true : false);
+      if (Math.random() < 0.16) blinkAnim.again = true;
+      return 0;
+    }
+    if (p < 0.42) return Math.sin((p / 0.42) * Math.PI * 0.5);
+    if (p < 0.55) return 1;
+    return Math.cos(((p - 0.55) / 0.45) * Math.PI * 0.5);
+  }
+
+  function voiceEnergyNow(t) {
+    let e = 0;
+    if (ttsAnalyser && ttsAnalyserData) {
+      ttsAnalyser.getByteTimeDomainData(ttsAnalyserData);
+      let sum = 0;
+      for (let i = 0; i < ttsAnalyserData.length; i++) {
+        const n = (ttsAnalyserData[i] - 128) / 128;
+        sum += n * n;
+      }
+      e = Math.min(1, Math.sqrt(sum / ttsAnalyserData.length) * 3.4);
+    } else if (isSpeakingAudio) {
+      // Fallback (HTML-audio path): gentle syllable-like flutter while speaking.
+      e = 0.55 + 0.30 * Math.sin(t * 13.7) * Math.cos(t * 8.9);
+    }
+    const rate = e > avatarMouthOpen ? 0.55 : 0.30;
+    avatarMouthOpen += (e - avatarMouthOpen) * rate;
+    if (avatarMouthOpen < 0.015) avatarMouthOpen = 0;
+    return avatarMouthOpen;
+  }
+
+  function resizeAvatarCanvas() {
+    if (!avatarCanvas || !avtCtx) return;
+    const parent = avatarCanvas.parentElement;
+    if (!parent) return;
+    const rect = parent.getBoundingClientRect();
+    if (rect.width < 4 || rect.height < 4) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    avatarCanvas.width = Math.round(rect.width * dpr);
+    avatarCanvas.height = Math.round(rect.height * dpr);
+  }
+  window.addEventListener("resize", resizeAvatarCanvas);
+
+  function drawAvatarFrame() {
+    if (!avtCtx || avatarImg.hidden || !avatarImg.complete || avatarImg.naturalWidth < 4) return;
+    const W = avatarCanvas.width, H = avatarCanvas.height;
+    if (W < 8 || H < 8) { resizeAvatarCanvas(); return; }
+    const now = performance.now();
+    const t = now / 1000;
+    const rig = AVATAR_RIGS[avatarFile] || AVATAR_RIGS["aria.jpg"];
+    const iw = avatarImg.naturalWidth, ih = avatarImg.naturalHeight;
+    // Oversize slightly so the sway/shimmer never reveals the canvas edge.
+    const s = Math.max(W / iw, H / ih) * 1.05;
+    const dw = iw * s, dh = ih * s;
+    const x0 = (W - dw) / 2, y0 = (H - dh) / 2;
+    const open = Math.min(1, voiceEnergyNow(t) * 1.15);
+    const blink = currentBlink(now);
+
+    avtCtx.clearRect(0, 0, W, H);
+    avtCtx.save();
+    // Calm, barely-there head sway + breathing (same for Female and Male).
+    const sway = Math.sin(t * 0.45) * 0.006 + Math.sin(t * 0.23 + 1.7) * 0.004;
+    const breathY = Math.sin(t * 1.35) * H * 0.0022;
+    avtCtx.translate(W / 2, H / 2 + breathY);
+    avtCtx.rotate(sway);
+    avtCtx.scale(1 + Math.sin(t * 1.35) * 0.0025, 1 + Math.cos(t * 1.35) * 0.0025);
+    avtCtx.translate(-W / 2, -H / 2);
+    avtCtx.globalAlpha = 0.96;
+    avtCtx.drawImage(avatarImg, x0, y0, dw, dh);
+    avtCtx.globalAlpha = 1;
+
+    // Hair breeze: a soft additive redraw of just the hair region, drifting a few px.
+    const hx0 = x0 + rig.hair[0] * dw, hy0 = y0 + rig.hair[1] * dh;
+    const hx1 = x0 + rig.hair[2] * dw, hy1 = y0 + rig.hair[3] * dh;
+    const hdx = Math.sin(t * 1.25) * dw * 0.0035;
+    const hdy = Math.cos(t * 0.85 + 0.6) * dh * 0.0018;
+    avtCtx.save();
+    avtCtx.beginPath();
+    avtCtx.ellipse((hx0 + hx1) / 2, (hy0 + hy1) / 2, Math.max(4, (hx1 - hx0) / 2), Math.max(4, (hy1 - hy0) / 2), 0, 0, Math.PI * 2);
+    avtCtx.clip();
+    avtCtx.globalCompositeOperation = "lighter";
+    avtCtx.globalAlpha = 0.09;
+    avtCtx.drawImage(avatarImg, x0 + hdx, y0 + hdy, dw, dh);
+    avtCtx.restore();
+    avtCtx.globalCompositeOperation = "source-over";
+    avtCtx.globalAlpha = 1;
+
+    const mx = x0 + rig.mouth[0] * dw, my = y0 + rig.mouth[1] * dh;
+    const mrxBase = rig.mouthRx * dw, mryBase = rig.mouthRy * dh;
+
+    // Jaw/chin drop while speaking: shift the lower-face slice down a touch.
+    if (open > 0.05) {
+      const jawDy = open * mryBase * 0.85;
+      avtCtx.save();
+      avtCtx.beginPath();
+      avtCtx.rect(mx - mrxBase * 2.1, my + 1, mrxBase * 4.2, Math.max(2, (rig.chinY - rig.mouth[1]) * dh));
+      avtCtx.clip();
+      avtCtx.drawImage(avatarImg, x0, y0 + jawDy, dw, dh);
+      avtCtx.restore();
+    }
+
+    // Mouth cavity + teeth hint, sized by the real voice energy.
+    if (open > 0.03) {
+      const mrx = Math.max(2, mrxBase * (0.72 + open * 0.30));
+      const mry = Math.max(1.2, mryBase * (0.14 + open * 1.05));
+      const grad = avtCtx.createLinearGradient(mx, my - mry, mx, my + mry);
+      grad.addColorStop(0, "rgba(6,24,32,0.92)");
+      grad.addColorStop(1, "rgba(2,8,13,0.96)");
+      avtCtx.fillStyle = grad;
+      avtCtx.beginPath();
+      avtCtx.ellipse(mx, my + mry * 0.25, mrx, mry, 0, 0, Math.PI * 2);
+      avtCtx.fill();
+      if (open > 0.42) {
+        avtCtx.fillStyle = `rgba(205,238,252,${((open - 0.42) * 1.4).toFixed(3)})`;
+        avtCtx.beginPath();
+        avtCtx.ellipse(mx, my - mry * 0.18, mrx * 0.62, mry * 0.42, 0, 0, Math.PI * 2);
+        avtCtx.fill();
+      }
+    }
+    // Natural lip line (always present, opens subtly with speech).
+    avtCtx.strokeStyle = `rgba(165,228,248,${(0.16 + open * 0.14).toFixed(3)})`;
+    avtCtx.lineWidth = Math.max(1, dh * 0.0035);
+    avtCtx.lineCap = "round";
+    avtCtx.beginPath();
+    avtCtx.moveTo(mx - mrxBase * 0.85, my);
+    avtCtx.quadraticCurveTo(mx, my + mryBase * (0.22 + open * 0.30), mx + mrxBase * 0.85, my);
+    avtCtx.stroke();
+
+    // Eye blink: soft lid shadow sweeps down over each eye + a faint lash line at full close.
+    if (blink > 0.02) {
+      [rig.eyeL, rig.eyeR].forEach(([exF, eyF]) => {
+        const ex = x0 + exF * dw, ey = y0 + eyF * dh;
+        const erx = rig.eyeRx * dw * 1.30;
+        const ery = rig.eyeRy * dh * (0.9 + blink * 1.6);
+        avtCtx.fillStyle = `rgba(3,15,21,${(blink * 0.72).toFixed(3)})`;
+        avtCtx.beginPath();
+        avtCtx.ellipse(ex, ey, erx, ery, 0, 0, Math.PI * 2);
+        avtCtx.fill();
+        if (blink > 0.55) {
+          avtCtx.strokeStyle = `rgba(150,225,245,${((blink - 0.55) * 0.55).toFixed(3)})`;
+          avtCtx.lineWidth = Math.max(1, dh * 0.004);
+          avtCtx.beginPath();
+          avtCtx.moveTo(ex - erx * 0.72, ey + ery * 0.08);
+          avtCtx.quadraticCurveTo(ex, ey + ery * 0.62, ex + erx * 0.72, ey + ery * 0.08);
+          avtCtx.stroke();
+        }
+      });
+    }
+
+    avtCtx.restore();
+  }
+
+  // ---- AVATAR SWITCHER ----
+  avatarImg.addEventListener("error", () => {
+    const file = avatarImg.dataset.file || "aria.jpg";
+    if (!avatarImg.dataset.triedFallback) {
+      avatarImg.dataset.triedFallback = "1";
+      avatarImg.src = avatarImg.src.includes("/img/") ? "/" + file : "/img/" + file;
+    }
+  });
+  avatarImg.addEventListener("load", () => resizeAvatarCanvas());
+
+  function applyAvatarSelection(av) {
+    if (av === "ORB") {
+      avatarImg.hidden = true;
+      if (avatarCanvas) avatarCanvas.hidden = true;
+      avatarImg.style.visibility = "";
+      resizeOrb();
+      return;
+    }
+    avatarFile = av;
+    avatarImg.dataset.file = av;
+    delete avatarImg.dataset.triedFallback;
+    avatarImg.src = "/" + av;
+    avatarImg.hidden = false;
+    if (avtCtx && avatarCanvas) {
+      // The canvas now paints the portrait (with animation); the <img> is only its source.
+      avatarCanvas.hidden = false;
+      avatarImg.style.visibility = "hidden";
+      resizeAvatarCanvas();
+    }
+  }
+
+  avatarChips.addEventListener("click", (e) => {
+    const btn = e.target.closest("button");
+    if (!btn) return;
+    JarvisSfx.playHoloMorph();
+    avatarChips.querySelectorAll("button").forEach((b) => b.classList.remove("on"));
+    btn.classList.add("on");
+    const av = btn.dataset.av;
+    try { localStorage.setItem("omni_avatar", av); } catch (_) {}
+    applyAvatarSelection(av);
+  });
+
+  // Restore the last chosen avatar (Female / Male lip-sync works for both).
+  try {
+    const savedAv = localStorage.getItem("omni_avatar");
+    if (savedAv === "aria.jpg" || savedAv === "archer.jpg") {
+      avatarChips.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.av === savedAv));
+      applyAvatarSelection(savedAv);
+    }
+  } catch (_) {}
+
+  // ---- MODAL OPENERS & CLOSERS (100% FIXED) ----
+  function openChatModal() {
+    JarvisSfx.playClickBlip();
+    chatOverlay.hidden = false;
+    chat.scrollTop = chat.scrollHeight;
+    setTimeout(() => input.focus(), 60);
+  }
+  function closeChatModal() {
+    JarvisSfx.playClickBlip();
+    chatOverlay.hidden = true;
+    scheduleMicRestart(240);
+  }
+
+  if (nodeChat) nodeChat.addEventListener("click", openChatModal);
+  if (transcriptCard) transcriptCard.addEventListener("click", openChatModal);
+  if (chatCloseBtn) chatCloseBtn.addEventListener("click", closeChatModal);
+  if (floatChatBtn) floatChatBtn.addEventListener("click", openChatModal);
+
+  // Memory Modal
+  function getMemories() {
+    try { return JSON.parse(localStorage.getItem("omni_pc_memories") || "[]"); } catch (_) { return []; }
+  }
+  function saveMemories(list) { localStorage.setItem("omni_pc_memories", JSON.stringify(list)); }
+  function renderMemories() {
+    if (!memoryList) return;
+    const list = getMemories();
+    memoryList.innerHTML = "";
+    if (!list.length) {
+      memoryList.innerHTML = `<div style="color:var(--t3);font-size:13px;text-align:center;padding:16px;">এখনো কোনো মেমোরি সেভ করা হয়নি।</div>`;
+      return;
+    }
+    list.forEach((item, idx) => {
+      const row = document.createElement("div");
+      row.className = "memory-item";
+      row.innerHTML = `<span>${escapeHtml(item)}</span><button class="btn ghost small-btn" type="button">✕</button>`;
+      row.querySelector("button").addEventListener("click", () => {
+        JarvisSfx.playClickBlip();
+        const cur = getMemories(); cur.splice(idx, 1); saveMemories(cur); renderMemories();
+      });
+      memoryList.appendChild(row);
+    });
+  }
+  if (nodeMemory) {
+    nodeMemory.addEventListener("click", () => {
+      JarvisSfx.playClickBlip(); renderMemories(); memoryOverlay.hidden = false;
+    });
+  }
+  if (addMemoryBtn) {
+    addMemoryBtn.addEventListener("click", () => {
+      const val = (memoryNoteInput.value || "").trim();
+      if (!val) return;
+      const cur = getMemories(); cur.unshift(val); saveMemories(cur.slice(0, 50));
+      memoryNoteInput.value = ""; JarvisSfx.playUplinkConfirm(); renderMemories();
+    });
+  }
+  if (memoryCloseBtn) memoryCloseBtn.addEventListener("click", () => { JarvisSfx.playClickBlip(); memoryOverlay.hidden = true; });
+
+  // Soul Modal
+  function renderSoulThemeChips() {
+    if (!soulThemeChips) return;
+    soulThemeChips.innerHTML = "";
+    THEMES.forEach((t, idx) => {
+      const btn = document.createElement("button"); btn.type = "button";
+      btn.className = `chip ${idx === themeIdx ? "on" : ""}`; btn.textContent = t.name;
+      if (idx === themeIdx) { btn.style.borderColor = t.p; btn.style.color = t.p; }
+      btn.addEventListener("click", () => { JarvisSfx.playHoloMorph(); themeIdx = idx; localStorage.setItem("omni_theme_idx", String(themeIdx)); applyTheme(); });
+      soulThemeChips.appendChild(btn);
+    });
+  }
+
+  function applyTheme() {
+    const t = THEMES[themeIdx];
+    document.documentElement.style.setProperty("--p", t.p);
+    document.documentElement.style.setProperty("--s", t.s);
+    document.documentElement.style.setProperty("--h", t.h);
+    renderSoulThemeChips(); drawCircuitTraces();
+  }
+
+  async function openSoulModal() {
+    JarvisSfx.playClickBlip(); pauseListeningForSystem(); renderSoulThemeChips();
+    await fetchVoicesCatalog(); draftTtsModel = currentTtsModel; draftTtsVoice = currentTtsVoice;
+    renderModelSelectOptions(); ttsModelSelect.value = draftTtsModel;
+    voiceStatus.style.color = "var(--p)"; voiceStatus.textContent = `বর্তমান ভয়েস: ${currentTtsVoice}`;
+    renderVoiceGrid(); soulOverlay.hidden = false;
+  }
+  if (nodeSoul) nodeSoul.addEventListener("click", openSoulModal);
+  if (soulCloseBtn) soulCloseBtn.addEventListener("click", () => { JarvisSfx.playClickBlip(); stopSpeaking(); soulOverlay.hidden = true; scheduleMicRestart(240); });
+
+  // Setting Modal
+  async function openSettingModal() {
+    JarvisSfx.playClickBlip(); pauseListeningForSystem();
+    if (keyErr) keyErr.textContent = "";
+    if (!isRemote) await loadRemoteInfo();
+    settingOverlay.hidden = false;
+  }
+  function closeSettingModal() {
+    JarvisSfx.playClickBlip(); settingOverlay.hidden = true; scheduleMicRestart(240);
+  }
+  if (nodeSetting) nodeSetting.addEventListener("click", openSettingModal);
+  if (settingCloseBtn) settingCloseBtn.addEventListener("click", closeSettingModal);
+  const openKeyModalBtn = document.getElementById("openKeyModalBtn");
+  if (openKeyModalBtn) openKeyModalBtn.addEventListener("click", openSettingModal);
+
+  // Restart & Log Modals
+  if (restartBtn) {
+    restartBtn.addEventListener("click", () => {
+      JarvisSfx.playMicWake(); stopSpeaking(); chat.innerHTML = ""; renderedKeys.length = 0;
+      if (chatEmpty) chat.appendChild(chatEmpty);
+      transcriptOmni.textContent = "Ready for Mubarak Sir..."; transcriptYou.textContent = "Tap Mic or START AI...";
+      showToast("নতুন সেশন শুরু হয়েছে, Mubarak Sir!");
+    });
+  }
+  if (logBtn) logBtn.addEventListener("click", () => { JarvisSfx.playClickBlip(); logOverlay.hidden = false; });
+  if (logCloseBtn) logCloseBtn.addEventListener("click", () => { JarvisSfx.playClickBlip(); logOverlay.hidden = true; });
+  if (clearLogBtn) clearLogBtn.addEventListener("click", () => { JarvisSfx.playClickBlip(); logContainer.innerHTML = ""; });
+
+  // Live Camera & Share Screen (CRITICAL: SHARE SCREEN OPENS LIVE SCREEN SNAPSHOT PREVIEW MODAL)
+  if (liveCameraBtn) {
+    liveCameraBtn.addEventListener("click", async () => {
+      JarvisSfx.playPortalOpen(); cameraOverlay.hidden = false;
+      cameraStatus.style.color = "var(--p)"; cameraStatus.textContent = "লাইভ ক্যামেরা চালু হচ্ছে...";
+      try {
+        cameraStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        cameraVideo.srcObject = cameraStream;
+        cameraStatus.style.color = "var(--ok)"; cameraStatus.textContent = "লাইভ ক্যামেরা চালু আছে।";
+      } catch (_) {
+        cameraStatus.style.color = "var(--bad)"; cameraStatus.textContent = "ক্যামেরা পাওয়া যায়নি বা অনুমতি দেওয়া হয়নি।";
+      }
+    });
+  }
+  if (cameraCloseBtn) {
+    cameraCloseBtn.addEventListener("click", () => {
+      JarvisSfx.playClickBlip(); cameraOverlay.hidden = true;
+      if (cameraStream) { try { cameraStream.getTracks().forEach((t) => t.stop()); } catch (_) {} cameraStream = null; }
+      cameraVideo.srcObject = null;
+    });
+  }
+
+  let screenTimer = null;
+  function loadScreenSharePreview() {
+    screenShareOverlay.hidden = false;
+    screenShareStatus.style.color = "var(--p)";
+    screenShareStatus.textContent = "লাইভ স্ক্রিন লোড হচ্ছে...";
+    clearTimeout(screenTimer);
+    const next = () => {
+      if (screenShareOverlay.hidden) return;
+      screenShareImg.src = `/api/screen?token=${encodeURIComponent(token)}&t=${Date.now()}`;
+    };
+    screenShareImg.onload = () => { screenShareStatus.style.color = "var(--ok)"; screenShareStatus.textContent = "● LIVE"; screenTimer = setTimeout(next, 500); };
+    screenShareImg.onerror = () => { screenShareStatus.style.color = "var(--bad)"; screenShareStatus.textContent = "স্ক্রিন ক্যাপচার করা যাচ্ছে না।"; screenTimer = setTimeout(next, 2000); };
+    next();
+  }
+
+  async function toggleScreenShare() {
+    await ensureToken();
+    if (!isRemote) {
+      try {
+        const res = await fetch("/api/screen/float", { method: "POST", headers: getHeaders(true), body: "{}" });
+        const d = await res.json();
+        if (d.ok) {
+          if (d.open) await requestWindowFloat(true);
+          showToast(d.open ? "লাইভ স্ক্রিন ফ্লোটিং চালু হয়েছে" : "স্ক্রিন শেয়ার বন্ধ হয়েছে");
+          return;
+        }
+      } catch (_) {}
+    }
+    loadScreenSharePreview();
+  }
+
+  if (shareScreenBtn) {
+    shareScreenBtn.addEventListener("click", () => { JarvisSfx.playScanPulse(); toggleScreenShare(); });
+  }
+  if (screenShareCloseBtn) {
+    screenShareCloseBtn.addEventListener("click", () => { JarvisSfx.playClickBlip(); screenShareOverlay.hidden = true; });
+  }
+  if (screenShareRefreshBtn) {
+    screenShareRefreshBtn.addEventListener("click", () => { JarvisSfx.playScanPulse(); loadScreenSharePreview(); });
+  }
+  if (screenShareAskBtn) {
+    screenShareAskBtn.addEventListener("click", () => {
+      JarvisSfx.playClickBlip();
+      screenShareOverlay.hidden = true;
+      openChatModal();
+      input.value = "আমার পিসির স্ক্রিনে এখন কী দেখা যাচ্ছে বলো।";
+      composer.dispatchEvent(new Event("submit"));
+    });
+  }
+
+  // ---- FLOATING WINDOW & DRAG (DESKTOP PC) ----
+  function applyFloatUiState(enabled, topmost = null) {
+    if (isRemote) return;
+    const changed = isFloatMode !== Boolean(enabled);
+    isFloatMode = Boolean(enabled);
+    phoneEl.classList.toggle("float-mode", isFloatMode);
+    if (topmost !== null) { isPinnedTopmost = Boolean(topmost); floatPinBtn.classList.toggle("on", isPinnedTopmost); }
+    if (changed) JarvisSfx.playHoloMorph();
+    setTimeout(resizeOrb, 60);
+  }
+
+  async function requestWindowFloat(enabled) {
+    if (isRemote) return;
+    try {
+      const res = await fetch("/api/window/float", {
+        method: "POST", headers: getHeaders(true), body: JSON.stringify({ enabled, width: 350, height: 470 })
+      });
+      if (res.ok) applyFloatUiState(enabled, enabled);
+    } catch (_) {}
+  }
+
+  if (floatBtn) floatBtn.addEventListener("click", () => requestWindowFloat(true));
+  if (expandBtn) expandBtn.addEventListener("click", () => requestWindowFloat(false));
+  if (floatPinBtn) {
+    floatPinBtn.addEventListener("click", async () => {
+      if (isRemote) return;
+      isPinnedTopmost = !isPinnedTopmost; floatPinBtn.classList.toggle("on", isPinnedTopmost);
+      JarvisSfx.playClickBlip();
+      try {
+        await fetch("/api/window/pin", { method: "POST", headers: getHeaders(true), body: JSON.stringify({ enabled: isPinnedTopmost }) });
+      } catch (_) {}
+      showToast(isPinnedTopmost ? "উইন্ডো সবসময় উপরে পিন করা হয়েছে 📌" : "পিন খোলা হয়েছে");
+    });
+  }
+
+  if (floatDragHandle) {
+    let dragging = false; let startScreenX = 0; let startScreenY = 0; let winStartX = 0; let winStartY = 0; let moveRaf = null;
+    floatDragHandle.addEventListener("pointerdown", async (e) => {
+      if (isRemote || e.button !== 0) return;
+      dragging = true; startScreenX = e.screenX; startScreenY = e.screenY;
+      const dpr = window.devicePixelRatio || 1;
+      winStartX = Math.round(window.screenX * dpr); winStartY = Math.round(window.screenY * dpr);
+      try { floatDragHandle.setPointerCapture(e.pointerId); } catch (_) {}
+      try {
+        const res = await fetch("/api/window/pos", { headers: getHeaders(false) });
+        if (res.ok) { const d = await res.json(); if (d.ok) { winStartX = d.x; winStartY = d.y; } }
+      } catch (_) {}
+    });
+    floatDragHandle.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      const dpr = window.devicePixelRatio || 1;
+      const pX = Math.round(winStartX + (e.screenX - startScreenX) * dpr);
+      const pY = Math.round(winStartY + (e.screenY - startScreenY) * dpr);
+      if (!moveRaf) {
+        moveRaf = requestAnimationFrame(() => {
+          moveRaf = null; if (!dragging) return;
+          fetch("/api/window/move", { method: "POST", headers: getHeaders(true), body: JSON.stringify({ x: pX, y: pY }) }).catch(() => {});
+        });
+      }
+    });
+    const endDrag = () => { dragging = false; };
+    floatDragHandle.addEventListener("pointerup", endDrag);
+    floatDragHandle.addEventListener("pointercancel", endDrag);
+  }
+
+  // ---- REMOTE CONTROL INFO & PAIRING ----
+  function renderRemoteInfo(info) {
+    if (!info || isRemote) return;
+    remotePinText.textContent = info.pin || "------";
+    remoteUrlText.value = info.active_url || info.lan_url || "";
+    remoteLanInfo.textContent = `Same Wi-Fi URL: ${info.lan_url || "—"}`;
+    remoteSessionsText.textContent = `Connected phones: ${info.sessions || 0}`;
+    remoteQrImg.src = `/api/remote/qr?token=${encodeURIComponent(token)}&t=${Date.now()}`;
+
+    currentTunnelStatus = info.tunnel_status || "OFF";
+    if (currentTunnelStatus === "ONLINE") {
+      tunnelStatusText.style.color = "var(--ok)";
+      tunnelStatusText.textContent = `ONLINE (HTTPS): ${info.public_url} — বিশ্বের যেকোনো জায়গা থেকে ফোন দিয়ে চালাতে পারবেন!`;
+      toggleTunnelBtn.textContent = "🛑 STOP OUTSIDE LINK"; toggleTunnelBtn.disabled = false;
+    } else if (currentTunnelStatus === "DOWNLOADING") {
+      tunnelStatusText.style.color = "var(--p)"; tunnelStatusText.textContent = "Cloudflare Tunnel ডাউনলোড হচ্ছে (~30MB)... অপেক্ষা করুন।";
+      toggleTunnelBtn.textContent = "⏳ DOWNLOADING..."; toggleTunnelBtn.disabled = true;
+    } else if (currentTunnelStatus === "STARTING") {
+      tunnelStatusText.style.color = "var(--warn)"; tunnelStatusText.textContent = "সুরক্ষিত HTTPS লিংক চালু হচ্ছে...";
+      toggleTunnelBtn.textContent = "⏳ STARTING..."; toggleTunnelBtn.disabled = true;
+    } else if (currentTunnelStatus === "ERROR") {
+      tunnelStatusText.style.color = "var(--bad)"; tunnelStatusText.textContent = info.tunnel_error || "টানেল চালু করা যায়নি।";
+      toggleTunnelBtn.textContent = "🌐 RETRY OUTSIDE LINK (HTTPS)"; toggleTunnelBtn.disabled = false;
+    } else {
+      tunnelStatusText.style.color = "var(--t2)"; tunnelStatusText.textContent = "লোকাল Wi-Fi তে সংযুক্ত। বাইরে (Mobile Data) থেকে চালাতে নিচের বাটন চাপুন:";
+      toggleTunnelBtn.textContent = "🌐 ENABLE OUTSIDE LINK (HTTPS)"; toggleTunnelBtn.disabled = false;
+    }
+  }
+
+  async function loadRemoteInfo() {
+    if (isRemote) return;
+    try { const res = await fetch("/api/remote/info", { headers: getHeaders(false) }); if (res.ok) renderRemoteInfo(await res.json()); } catch (_) {}
+  }
+
+  if (refreshPinBtn) {
+    refreshPinBtn.addEventListener("click", async () => {
+      JarvisSfx.playClickBlip();
+      try {
+        const res = await fetch("/api/remote/refresh-pin", { method: "POST", headers: getHeaders(true), body: JSON.stringify({ revoke: false }) });
+        if (res.ok) { renderRemoteInfo(await res.json()); showToast("নতুন ৬ সংখ্যার কোড তৈরি হয়েছে!"); }
+      } catch (_) {}
+    });
+  }
+  if (copyRemoteUrlBtn) {
+    copyRemoteUrlBtn.addEventListener("click", async () => {
+      JarvisSfx.playUplinkConfirm();
+      try { await navigator.clipboard.writeText(remoteUrlText.value); showToast("রিমোট URL কপি হয়েছে!"); }
+      catch (_) { remoteUrlText.select(); document.execCommand("copy"); showToast("রিমোট URL কপি হয়েছে!"); }
+    });
+  }
+  if (toggleTunnelBtn) {
+    toggleTunnelBtn.addEventListener("click", async () => {
+      JarvisSfx.playPortalOpen();
+      const act = currentTunnelStatus === "ONLINE" ? "stop" : "start";
+      try {
+        const res = await fetch("/api/remote/tunnel", { method: "POST", headers: getHeaders(true), body: JSON.stringify({ action: act }) });
+        if (res.ok) renderRemoteInfo(await res.json());
+      } catch (_) {}
+    });
+  }
+
+  async function pairWithPin(pin) {
+    const clean = String(pin || "").replace(/\D+/g, "").slice(0, 6);
+    if (clean.length !== 6) { pinLoginErr.textContent = "৬ সংখ্যার সঠিক কোড লিখুন।"; return false; }
+    pinLoginErr.style.color = "var(--p)"; pinLoginErr.textContent = "পিসির সাথে সংযোগ হচ্ছে...";
+    try {
+      const res = await fetch("/api/remote/pair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pin: clean }) });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok && data.token) {
+        token = data.token; localStorage.setItem("omni_remote_token", token);
+        pinOverlay.hidden = true; pinLoginErr.textContent = "";
+        await unlockAudioEngine(); JarvisSfx.playUplinkConfirm();
+        showToast("পিসির সাথে সফলভাবে কানেক্ট হয়েছে!"); return true;
+      }
+      pinLoginErr.style.color = "var(--bad)"; pinLoginErr.textContent = data.error || "কোডটি সঠিক নয়।"; return false;
+    } catch (_) {
+      pinLoginErr.style.color = "var(--bad)"; pinLoginErr.textContent = "পিসির সার্ভারের সাথে সংযোগ পাওয়া যাচ্ছে না।"; return false;
+    }
+  }
+
+  if (pinLoginBtn) {
+    pinLoginBtn.addEventListener("click", async () => {
+      await unlockAudioEngine();
+      if (await pairWithPin(pinLoginInput.value)) { await loadState(); await fetchVoicesCatalog(); connectStream(); }
+    });
+  }
+  if (pinLoginInput) {
+    pinLoginInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); pinLoginBtn.click(); } });
+  }
+
+  // ---- BARGE-IN MONITOR ----
+  async function startBargeInMonitor() {
+    if (bargeStream || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      if (!continuousMicMode) { stream.getTracks().forEach((t) => t.stop()); return; }
+      bargeStream = stream;
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      bargeCtx = new AudioCtx();
+      const source = bargeCtx.createMediaStreamSource(stream);
+      bargeAnalyser = bargeCtx.createAnalyser();
+      bargeAnalyser.fftSize = 512;
+      source.connect(bargeAnalyser);
+      bargeData = new Uint8Array(bargeAnalyser.fftSize);
+      bargeLoudSince = 0;
+
+      const tick = () => {
+        if (!continuousMicMode || !bargeAnalyser) { bargeRaf = null; return; }
+        const now = performance.now();
+        const canInterrupt = (isSpeakingAudio || isBusy) && approveOverlay.hidden && settingOverlay.hidden && soulOverlay.hidden && memoryOverlay.hidden && logOverlay.hidden && cameraOverlay.hidden && screenShareOverlay.hidden && pinOverlay.hidden && (now - speakingStartedAt > 450) && (now - lastBargeTriggerAt > 1200);
+        if (canInterrupt) {
+          bargeAnalyser.getByteTimeDomainData(bargeData);
+          let sumSq = 0;
+          for (let i = 0; i < bargeData.length; i++) {
+            const norm = (bargeData[i] - 128) / 128; sumSq += norm * norm;
+          }
+          const rms = Math.sqrt(sumSq / bargeData.length);
+          if (rms > 0.085) {
+            if (!bargeLoudSince) bargeLoudSince = now;
+            if (now - bargeLoudSince >= 150) { bargeLoudSince = 0; lastBargeTriggerAt = now; triggerBargeInInterrupt(); }
+          } else { bargeLoudSince = 0; }
+        } else { bargeLoudSince = 0; }
+        bargeRaf = requestAnimationFrame(tick);
+      };
+      bargeRaf = requestAnimationFrame(tick);
+    } catch (_) {}
+  }
+
+  function stopBargeInMonitor() {
+    if (bargeRaf) { cancelAnimationFrame(bargeRaf); bargeRaf = null; }
+    if (bargeCtx) { try { bargeCtx.close(); } catch (_) {} bargeCtx = null; }
+    bargeAnalyser = null; bargeData = null; bargeLoudSince = 0;
+    if (bargeStream) { try { bargeStream.getTracks().forEach((t) => t.stop()); } catch (_) {} bargeStream = null; }
+  }
+
+  function triggerBargeInInterrupt() {
+    const wasBusy = isBusy; stopSpeaking(); JarvisSfx.playMicWake();
+    if (wasBusy) { isBusy = false; fetch("/api/stop", { method: "POST", headers: getHeaders(true) }).catch(() => {}); }
+    pill.className = "pill LISTENING"; pillText.textContent = "Listening...";
+    updateMicUi(); scheduleMicRestart(80);
+  }
+
+  // ---- CONTINUOUS MIC UI & HELPERS ----
+  function updateMicUi() {
+    if (!continuousMicMode) {
+      mic.classList.remove("on", "standby"); mic.setAttribute("aria-pressed", "false");
+      startAiBtn.classList.remove("active"); startAiLabel.textContent = "START AI";
+    } else if (isListening) {
+      mic.classList.add("on"); mic.classList.remove("standby"); mic.setAttribute("aria-pressed", "true");
+      startAiBtn.classList.add("active"); startAiLabel.textContent = "STOP AI";
+    } else {
+      mic.classList.remove("on"); mic.classList.add("standby"); mic.setAttribute("aria-pressed", "true");
+      startAiBtn.classList.add("active"); startAiLabel.textContent = "STOP AI";
+    }
+  }
+
+  function clearMicRestart() { if (micRestartTimer) { clearTimeout(micRestartTimer); micRestartTimer = null; } }
+
+  function pauseListeningForSystem() {
+    clearMicRestart();
+    clearTimeout(speechTimer); speechText = ""; sessionFinalText = "";
+    if (recognition && isListening) { try { recognition.abort(); } catch (_) {} isListening = false; }
+    updateMicUi();
+  }
+
+  function canResumeListening() {
+    return continuousMicMode && recognition && !isListening && !isBusy && !isSpeakingAudio && approveOverlay.hidden && settingOverlay.hidden && soulOverlay.hidden && memoryOverlay.hidden && logOverlay.hidden && cameraOverlay.hidden && screenShareOverlay.hidden && pinOverlay.hidden;
+  }
+
+  function startListeningOnce() {
+    if (!canResumeListening()) { updateMicUi(); return; }
+    try { recognition.lang = voiceLang; recognition.start(); } catch (_) { scheduleMicRestart(300); }
+  }
+
+  function scheduleMicRestart(delayMs = 200) {
+    clearMicRestart();
+    if (!continuousMicMode || !recognition) return;
+    micRestartTimer = setTimeout(() => { micRestartTimer = null; startListeningOnce(); }, delayMs);
+  }
+
+  // ---- MUTE BUTTON ----
+  function updateMuteUi() {
+    if (voiceMuteBtn) {
+      voiceMuteBtn.textContent = isVoiceMuted ? "🔇" : "🔊";
+      voiceMuteBtn.style.opacity = isVoiceMuted ? "0.55" : "1";
+    }
+  }
+
+  if (voiceMuteBtn) {
+    voiceMuteBtn.addEventListener("click", async () => {
+      isVoiceMuted = !isVoiceMuted; localStorage.setItem("omni_voice_muted", isVoiceMuted ? "1" : "0");
+      updateMuteUi();
+      if (isVoiceMuted) { stopSpeaking(); showToast("ভয়েস ও সাউন্ড মিউট করা হয়েছে।"); scheduleMicRestart(200); }
+      else { await unlockAudioEngine(); JarvisSfx.playUplinkConfirm(); showToast(`Google AI Studio ভয়েস চালু (${currentTtsVoice})।`); }
+    });
+  }
+  updateMuteUi();
+
+  // ---- AUDIO STOP & CLEANUP ----
+  function stopSpeaking() {
+    isSpeakingAudio = false;
+    if (activeTtsAbort) { try { activeTtsAbort.abort(); } catch (_) {} activeTtsAbort = null; }
+    if (activeAudioSource) { try { activeAudioSource.onended = null; activeAudioSource.stop(); activeAudioSource.disconnect(); } catch (_) {} activeAudioSource = null; }
+    if (activeHtmlAudio) { try { activeHtmlAudio.pause(); activeHtmlAudio.currentTime = 0; activeHtmlAudio.src = ""; } catch (_) {} activeHtmlAudio = null; }
+    if (activeHtmlAudioUrl) { try { URL.revokeObjectURL(activeHtmlAudioUrl); } catch (_) {} activeHtmlAudioUrl = null; }
+  }
+
+  function cleanTextForSpeech(raw) {
+    return String(raw || "").replace(/[*_#`~]+/g, " ").replace(/https?:\/\/\S+/g, "").replace(/\s+/g, " ").trim();
+  }
+
+  // Tap the playing voice into an analyser so avatar lip-sync follows the real audio.
+  function connectLipSyncAnalyser(ctx, src) {
+    try {
+      ttsAnalyser = ctx.createAnalyser();
+      ttsAnalyser.fftSize = 512;
+      ttsAnalyserData = new Uint8Array(ttsAnalyser.fftSize);
+      src.connect(ttsAnalyser);
+      ttsAnalyser.connect(sharedCompressor || ctx.destination);
+    } catch (_) {
+      try { src.connect(ctx.destination); } catch (_) {}
+    }
+  }
+
+  async function playCachedAudio(audioId, onReadyToShow = null, statusLabel = null) {
+    let shown = false;
+    const showOnce = () => { if (!shown) { shown = true; if (onReadyToShow) onReadyToShow(); } };
+    if (!audioId || isVoiceMuted) { showOnce(); scheduleMicRestart(200); return; }
+    if (playedAudioIds.has(audioId)) { showOnce(); return; }
+    playedAudioIds.add(audioId);
+    if (playedAudioIds.size > 40) { const first = playedAudioIds.values().next().value; playedAudioIds.delete(first); }
+
+    stopSpeaking(); isSpeakingAudio = true; speakingStartedAt = performance.now(); pauseListeningForSystem();
+    const url = `/api/audio/${encodeURIComponent(audioId)}?token=${encodeURIComponent(token)}`;
+    const controller = new AbortController(); activeTtsAbort = controller;
+
+    const finish = () => {
+      clearTimeout(showTimer); showOnce();
+      if (activeAudioSource) { try { activeAudioSource.stop(); } catch (_) {} activeAudioSource = null; }
+      isSpeakingAudio = false;
+      if (!isListening && !isBusy) { pill.className = "pill WAKE"; pillText.textContent = "Standby"; }
+      scheduleMicRestart(200);
+    };
+
+    const showTimer = setTimeout(showOnce, 280);
+
+    try {
+      const res = await fetch(url, { signal: controller.signal });
+      if (!res.ok) throw new Error("Audio fetch failed");
+      const arrBuf = await res.arrayBuffer();
+      if (controller.signal.aborted) return;
+
+      const ctx = getOrCreateAudioCtx(false);
+      if (ctx) {
+        if (ctx.state === "suspended") { try { await ctx.resume(); } catch (_) {} }
+        if (ctx.state === "running") {
+          const decoded = await ctx.decodeAudioData(arrBuf.slice(0));
+          if (controller.signal.aborted) return;
+          const src = ctx.createBufferSource();
+          src.buffer = decoded; connectLipSyncAnalyser(ctx, src);
+          activeAudioSource = src;
+          speakingStartedAt = performance.now();
+          JarvisSfx.playVoiceComm();
+          showOnce();
+          pill.className = "pill SPEAKING"; pillText.textContent = statusLabel || `Speaking (${currentTtsVoice})`;
+          src.onended = finish; src.start(0);
+          return;
+        }
+      }
+      const blobUrl = URL.createObjectURL(new Blob([arrBuf], { type: "audio/wav" }));
+      activeHtmlAudioUrl = blobUrl;
+      const a = new Audio(blobUrl); activeHtmlAudio = a; a.volume = 1.0;
+      a.onplay = () => { speakingStartedAt = performance.now(); JarvisSfx.playVoiceComm(); showOnce(); pill.className = "pill SPEAKING"; pillText.textContent = statusLabel || `Speaking (${currentTtsVoice})`; };
+      a.onended = finish; a.onerror = finish;
+      await a.play();
+    } catch (_) { finish(); }
+    finally { if (activeTtsAbort === controller) activeTtsAbort = null; }
+  }
+
+  // ---- VOICE CATALOG & PREVIEW ----
+  async function previewGoogleAiStudioVoice(rawText, modelToUse, voiceToUse) {
+    const text = cleanTextForSpeech(rawText);
+    if (!text) return;
+    stopSpeaking(); isSpeakingAudio = true; speakingStartedAt = performance.now(); pauseListeningForSystem();
+    const voiceMeta = allVoices.find((v) => v.name === voiceToUse);
+    const styleHint = voiceMeta ? `warm, natural, human, ${voiceMeta.style}` : "warm, natural, human, clear";
+    const controller = new AbortController(); activeTtsAbort = controller;
+    if (voiceStatus) { voiceStatus.style.color = "var(--p)"; voiceStatus.textContent = `অডিও তৈরি হচ্ছে (${voiceToUse})...`; }
+
+    try {
+      await ensureToken();
+      const res = await fetch("/api/tts", {
+        method: "POST", headers: getHeaders(true),
+        body: JSON.stringify({ text, model: modelToUse, voice: voiceToUse, style: styleHint }),
+        signal: controller.signal
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const arrBuf = await res.arrayBuffer();
+      if (controller.signal.aborted) return;
+      const c = getOrCreateAudioCtx(true);
+      if (c && c.state === "running") {
+        const decoded = await c.decodeAudioData(arrBuf);
+        const src = c.createBufferSource(); src.buffer = decoded; connectLipSyncAnalyser(c, src);
+        activeAudioSource = src; JarvisSfx.playVoiceComm();
+        if (voiceStatus) { voiceStatus.style.color = "var(--ok)"; voiceStatus.textContent = `চলছে: ${voiceToUse}`; }
+        src.onended = () => { isSpeakingAudio = false; activeAudioSource = null; if (voiceStatus) { voiceStatus.style.color = "var(--p)"; voiceStatus.textContent = "প্রিভিউ শেষ — SAVE VOICE চাপুন।"; } };
+        src.start(0);
+      }
+    } catch (_) {
+      isSpeakingAudio = false;
+      if (voiceStatus) { voiceStatus.style.color = "var(--bad)"; voiceStatus.textContent = "প্রিভিউ পাওয়া যায়নি — অন্য একটি TTS মডেল বেছে নিন (API key/কোটা দেখুন)।"; }
+    } finally { if (activeTtsAbort === controller) activeTtsAbort = null; }
+  }
+
+  function renderModelSelectOptions() {
+    if (!allModels.length || !ttsModelSelect) return;
+    ttsModelSelect.innerHTML = "";
+    allModels.forEach((m) => {
+      const opt = document.createElement("option"); opt.value = m.id; opt.textContent = `${m.label} — ${m.desc}`;
+      ttsModelSelect.appendChild(opt);
+    });
+    if (allModels.some((m) => m.id === draftTtsModel)) ttsModelSelect.value = draftTtsModel;
+  }
+
+  async function fetchVoicesCatalog() {
+    if (!token) return;
+    try {
+      const res = await fetch("/api/voices", { headers: getHeaders(false) });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data.models)) allModels = data.models;
+      if (Array.isArray(data.voices)) allVoices = data.voices;
+      if (data.model) currentTtsModel = data.model;
+      if (data.voice) { currentTtsVoice = data.voice; if (voiceBadge) voiceBadge.textContent = `🎙️ ${currentTtsVoice}`; }
+      renderModelSelectOptions();
+    } catch (_) {}
+  }
+
+  function renderVoiceGrid() {
+    if (!voiceGrid) return;
+    voiceGrid.innerHTML = "";
+    const filtered = allVoices.filter((v) => voiceFilter === "ALL" || v.gender === voiceFilter);
+    filtered.forEach((v) => {
+      const card = document.createElement("button"); card.type = "button";
+      const isSelected = v.name === draftTtsVoice;
+      card.style.cssText = `text-align: left; padding: 10px 12px; border-radius: 10px; background: ${isSelected ? "rgba(0,229,255,0.14)" : "var(--elev)"}; border: 1px solid ${isSelected ? "var(--p)" : "var(--line)"}; display: flex; flex-direction: column; gap: 3px; cursor: pointer;`;
+      card.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;"><b style="font-family:Orbitron,sans-serif;font-size:12px;color:${isSelected ? "var(--p)" : "var(--t1)"};">${escapeHtml(v.name)}</b><span style="font-family:'JetBrains Mono',monospace;font-size:9px;padding:2px 6px;border-radius:999px;border:1px solid var(--line);color:${v.gender === "Female" ? "#A8F9FF" : "#00E676"};">${escapeHtml(v.gender)}</span></div><small style="font-size:11px;color:var(--t2);line-height:1.25;">${escapeHtml(v.style)}</small>`;
+      card.addEventListener("click", () => { JarvisSfx.playClickBlip(); draftTtsVoice = v.name; renderVoiceGrid(); if (voiceStatus) { voiceStatus.style.color = "var(--p)"; voiceStatus.textContent = `নির্বাচিত: ${v.name} (${v.gender})`; } });
+      voiceGrid.appendChild(card);
+    });
+  }
+
+  if (soulCloseBtn) soulCloseBtn.addEventListener("click", () => { JarvisSfx.playClickBlip(); stopSpeaking(); soulOverlay.hidden = true; scheduleMicRestart(240); });
+  document.querySelectorAll("[data-vfilter]").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      voiceFilter = chip.dataset.vfilter;
+      document.querySelectorAll("[data-vfilter]").forEach((c) => c.classList.toggle("on", c === chip));
+      JarvisSfx.playClickBlip(); renderVoiceGrid();
+    });
+  });
+  document.querySelectorAll(".av-chip[data-av]").forEach((chip) => {
+    chip.addEventListener("click", async () => {
+      const female = chip.dataset.av === "aria.jpg";
+      const voice = female ? "Aoede" : "Fenrir";
+      try {
+        const res = await fetch("/api/voice", { method: "POST", headers: getHeaders(true), body: JSON.stringify({ voice }) });
+        if (!res.ok) return;
+        currentTtsVoice = voice; if (voiceBadge) voiceBadge.textContent = `🎙️ ${voice}`;
+        showToast(female ? "ফিমেল ভয়েস চালু (Aoede)" : "মেল ভয়েস চালু (Fenrir)");
+      } catch (_) {}
+    });
+  });
+  if (voicePreviewBtn) voicePreviewBtn.addEventListener("click", () => { previewGoogleAiStudioVoice(`নমস্কার Mubarak Sir! আমি ${draftTtsVoice} বলছি।`, draftTtsModel, draftTtsVoice); });
+  if (voiceSave) {
+    voiceSave.addEventListener("click", async () => {
+      if (voiceStatus) { voiceStatus.style.color = "var(--p)"; voiceStatus.textContent = "সেভ হচ্ছে..."; }
+      try {
+        await ensureToken();
+        const res = await fetch("/api/voice", {
+          method: "POST", headers: getHeaders(true), body: JSON.stringify({ model: ttsModelSelect.value, voice: draftTtsVoice })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.ok) {
+          currentTtsModel = data.model || ttsModelSelect.value;
+          currentTtsVoice = data.voice || draftTtsVoice;
+          if (voiceBadge) voiceBadge.textContent = `🎙️ ${currentTtsVoice}`;
+          JarvisSfx.playUplinkConfirm(); soulOverlay.hidden = true; showToast(`ভয়েস সেভ হয়েছে: ${currentTtsVoice}`); scheduleMicRestart(240);
+        } else { if (voiceStatus) { voiceStatus.style.color = "var(--bad)"; voiceStatus.textContent = data.error || "সেভ হয়নি।"; } }
+      } catch (_) { if (voiceStatus) { voiceStatus.style.color = "var(--bad)"; voiceStatus.textContent = "সার্ভার সংযোগ বিচ্ছিন্ন।"; } }
+    });
+  }
+
+  // ---- TOAST & TOKEN ----
+  let toastTimer = null;
+  function showToast(msg) {
+    if (toastTimer) clearTimeout(toastTimer);
+    toast.textContent = String(msg).slice(0, 120); toast.hidden = false;
+    toastTimer = setTimeout(() => { toast.hidden = true; }, 3000);
+  }
+
+  async function ensureToken() {
+    if (token || isRemote) return token;
+    try {
+      const res = await fetch("/api/token");
+      if (res.ok) { const d = await res.json(); if (d.token) { token = d.token; window.__OMNI_TOKEN__ = token; } }
+    } catch (_) {}
+    return token;
+  }
+
+  // ---- GUARDIAN APPROVAL ----
+  function showApproval(payload) {
+    if (!payload) return;
+    pauseListeningForSystem();
+    currentApprovalId = payload.id;
+    approveText.textContent = payload.reason || "এই কাজটির জন্য আপনার অনুমতি প্রয়োজন।";
+    JarvisSfx.playGuardianAlert();
+    const showPopup = () => { approveOverlay.hidden = false; };
+    if (payload.audio_id && !isVoiceMuted) playCachedAudio(payload.audio_id, showPopup, "Asking Permission...");
+    else showPopup();
+  }
+
+  async function resolveApproval(ok) {
+    if (!currentApprovalId) return;
+    stopSpeaking();
+    if (ok) JarvisSfx.playUplinkConfirm();
+    else JarvisSfx.playMicSleep();
+    approveOverlay.hidden = true;
+    const aid = currentApprovalId;
+    currentApprovalId = null;
+    try {
+      await fetch("/api/approve", { method: "POST", headers: getHeaders(true), body: JSON.stringify({ id: aid, ok }) });
+    } catch (_) {}
+  }
+  allowBtn.addEventListener("click", () => resolveApproval(true));
+  denyBtn.addEventListener("click", () => resolveApproval(false));
+
+  // ---- CHAT & TRANSCRIPT ----
+  function updateTranscriptBox(role, text) {
+    if (role === "user") transcriptYou.textContent = text;
+    else transcriptOmni.textContent = text;
+  }
+
+  function appendChat(role, text, timeStr) {
+    const clean = String(text || "").trim();
+    if (!clean) return false;
+    const msgKey = `${role}|${clean}`;
+    const now = Date.now();
+    if (renderedKeys.some((item) => item.key === msgKey && (now - item.at) < 6000)) return false;
+
+    renderedKeys.push({ key: msgKey, at: now });
+    if (renderedKeys.length > 80) renderedKeys.shift();
+
+    updateTranscriptBox(role, clean);
+    if (chatEmpty && chatEmpty.parentElement) chatEmpty.remove();
+    const div = document.createElement("div");
+    div.className = `msg ${role}`;
+    div.innerHTML = `<div>${escapeHtml(clean)}</div><time>${timeStr || new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>`;
+    chat.appendChild(div);
+    chat.scrollTop = chat.scrollHeight;
+    return true;
+  }
+
+  function escapeHtml(str) {
+    return String(str).replace(/[&<>'"]/g, (tag) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", "\"": "&quot;"
+    }[tag] || tag));
+  }
+
+  composer.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    stopSpeaking();
+    const text = input.value.trim();
+    if (!text) return;
+    input.value = "";
+    JarvisSfx.playScanPulse();
+    appendChat("user", text);
+    // Instant acknowledgement on screen — no waiting for the server round-trip.
+    pill.className = "pill THINKING"; pillText.textContent = "শুনেছি — কাজ শুরু করছি…";
+    transcriptOmni.textContent = "শুনেছি Mubarak Sir, এখনই কাজ শুরু করছি…";
+    isBusy = true; pauseListeningForSystem();
+
+    try {
+      await ensureToken();
+      const res = await fetch("/api/command", {
+        method: "POST", headers: getHeaders(true), body: JSON.stringify({ text, mode: currentMode })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401) {
+        isBusy = false;
+        if (isRemote) { localStorage.removeItem("omni_remote_token"); token = ""; pinOverlay.hidden = false; }
+        else { token = ""; await ensureToken(); showToast("সেশন রিনিউ হয়েছে।"); scheduleMicRestart(250); }
+      } else if (!data.ok && data.busy) { showToast("OMNI কাজ করছে — Stop চাপুন।"); }
+      else if (!data.ok) { isBusy = false; scheduleMicRestart(250); }
+    } catch (_) {
+      isBusy = false; appendChat("omni", "সার্ভার সংযোগ বিচ্ছিন্ন।"); scheduleMicRestart(500);
+    }
+  });
+
+  stopBtn.addEventListener("click", async () => {
+    stopSpeaking(); JarvisSfx.playMicSleep();
+    try { await fetch("/api/stop", { method: "POST", headers: getHeaders(true) }); } catch (_) {}
+  });
+
+  // ---- SPEECH RECOGNITION (MIC) ----
+  // Live interim text appears word-by-word; a final result commits almost
+  // immediately (250ms), interim-only speech after a short 700ms pause.
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  function commitSpeech() {
+    clearTimeout(speechTimer);
+    if (suppressNextCommit) {
+      // Intentional stop/pause: drop whatever was half-heard, never send it.
+      suppressNextCommit = false;
+      speechText = ""; sessionFinalText = "";
+      return;
+    }
+    const text = speechText.trim(); speechText = ""; sessionFinalText = "";
+    if (!text) return;
+    try { recognition.abort(); } catch (_) {}
+    input.value = text; composer.dispatchEvent(new Event("submit"));
+  }
+  if (SpeechRec) {
+    recognition = new SpeechRec(); recognition.continuous = true; recognition.interimResults = true; recognition.lang = voiceLang;
+
+    recognition.onstart = () => { isListening = true; speechText = ""; sessionFinalText = ""; updateMicUi(); pill.className = "pill LISTENING"; pillText.textContent = "Listening..."; updateVisualStatus("LISTENING", "Listening"); };
+    recognition.onresult = (e) => {
+      let interimText = "";
+      let sawFinal = false;
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const r = e.results[i];
+        if (!r || !r[0]) continue;
+        if (r.isFinal) { sessionFinalText += r[0].transcript; sawFinal = true; }
+        else interimText += r[0].transcript;
+      }
+      speechText = (sessionFinalText + " " + interimText).replace(/\s+/g, " ").trim();
+      if (!speechText) return;
+      // Show your words the instant they are heard (live interim).
+      transcriptYou.textContent = speechText;
+      clearTimeout(speechTimer);
+      speechTimer = setTimeout(commitSpeech, sawFinal ? 250 : 700);
+    };
+    recognition.onerror = (e) => {
+      isListening = false;
+      if (e.error === "not-allowed" || e.error === "audio-capture") {
+        continuousMicMode = false; stopBargeInMonitor(); showToast("মাইক পাওয়া যাচ্ছে না। মাইকের অনুমতি দিন।");
+      }
+      updateMicUi();
+    };
+    recognition.onend = () => {
+      isListening = false;
+      // Only auto-commit when continuous voice is still ON. If the user just
+      // pressed STOP AI / mic-off, discard the half-heard text instead of sending it.
+      if (continuousMicMode) commitSpeech();
+      else { clearTimeout(speechTimer); speechText = ""; sessionFinalText = ""; suppressNextCommit = false; }
+      updateMicUi();
+      if (!isBusy && !isSpeakingAudio) { pill.className = "pill WAKE"; pillText.textContent = "Standby"; if (continuousMicMode) scheduleMicRestart(60); }
+    };
+  }
+
+  async function toggleContinuousVoice() {
+    await unlockAudioEngine();
+    if (!recognition) { showToast("স্পিচ রিকগনিশন সাপোর্ট নেই।"); return; }
+    if (continuousMicMode) {
+      // STOP AI: stop instantly and reliably — cancel any pending commit first,
+      // discard half-heard text, stop the voice, and stop any running task.
+      continuousMicMode = false;
+      clearMicRestart(); clearTimeout(speechTimer);
+      speechText = ""; sessionFinalText = ""; suppressNextCommit = true;
+      stopBargeInMonitor(); stopSpeaking(); JarvisSfx.playMicSleep();
+      if (isListening) { try { recognition.abort(); } catch (_) {} isListening = false; }
+      if (isBusy) { fetch("/api/stop", { method: "POST", headers: getHeaders(true) }).catch(() => {}); }
+      updateMicUi(); pill.className = "pill WAKE"; pillText.textContent = "Standby"; updateVisualStatus("WAKE", "Standby");
+      showToast("STOP AI — সব বন্ধ।");
+    } else {
+      continuousMicMode = true; suppressNextCommit = false; stopSpeaking(); JarvisSfx.playMicWake(); updateMicUi(); startBargeInMonitor();
+      pill.className = "pill LISTENING"; pillText.textContent = "Listening...";
+      if (!isBusy) startListeningOnce();
+      showToast("START AI — শুনছি, বলুন Mubarak Sir!");
+    }
+  }
+
+  if (mic) mic.addEventListener("click", toggleContinuousVoice);
+  if (startAiBtn) startAiBtn.addEventListener("click", toggleContinuousVoice);
+
+  if (langBtn) {
+    langBtn.addEventListener("click", () => {
+      JarvisSfx.playClickBlip();
+      voiceLang = voiceLang === "bn-BD" ? "en-US" : "bn-BD";
+      langBtn.textContent = voiceLang === "bn-BD" ? "BN" : "EN";
+      showToast("Language: " + (voiceLang === "bn-BD" ? "বাংলা" : "English"));
+      if (continuousMicMode && isListening) { pauseListeningForSystem(); scheduleMicRestart(160); }
+    });
+  }
+
+  function updateVisualStatus(visual, note) {
+    if (!token) return;
+    fetch("/api/visual", { method: "POST", headers: getHeaders(true), body: JSON.stringify({ visual, note }) }).catch(() => {});
+  }
+
+  function renderModes(modes, active) {
+    const safeModes = modes || { ASSISTANT: "Voice & Smart PC Control", AGENT: "4-Agent Autonomous Squad" };
+    if (!modesContainer) return;
+    modesContainer.innerHTML = "";
+    currentMode = (active && safeModes[active]) ? active : "ASSISTANT";
+    Object.keys(safeModes).forEach((key) => {
+      const btn = document.createElement("button"); btn.type = "button"; btn.className = `mode ${key === currentMode ? "on" : ""}`;
+      btn.innerHTML = `<b>${key}</b><small>${key === "AGENT" ? "4-Agent Squad" : "Voice & PC Control"}</small>`;
+      btn.addEventListener("click", () => {
+        JarvisSfx.playClickBlip();
+        modesContainer.querySelectorAll(".mode").forEach((m) => m.classList.remove("on"));
+        btn.classList.add("on"); currentMode = key;
+        fetch("/api/mode", { method: "POST", headers: getHeaders(true), body: JSON.stringify({ mode: key }) }).catch(() => {});
+        showToast(key === "AGENT"
+          ? "AGENT মোড — মাল্টি-স্টেপ কাজ নিজে নিজে করবে, Mubarak Sir।"
+          : "ASSISTANT মোড — কথা বলা ও দ্রুত কন্ট্রোল।");
+      });
+      modesContainer.appendChild(btn);
+    });
+  }
+
+  function renderSquad(squad) {
+    if (!squad || !squadContainer) return;
+    squadContainer.innerHTML = "";
+    squad.forEach((agent) => {
+      const row = document.createElement("div"); row.className = "mini-sq-row";
+      const isBusyAgent = ["PLANNING", "SCANNING", "ACTING", "WAITING"].includes(agent.status);
+      const isOnline = agent.status === "ACTIVE";
+      const shortName = String(agent.name || "").split("-")[0];
+      row.innerHTML = `<b>${escapeHtml(shortName)}</b><span class="mini-sq-st ${isBusyAgent ? "busy" : (isOnline ? "on" : "")}">${escapeHtml(agent.status)}</span>`;
+      squadContainer.appendChild(row);
+    });
+  }
+
+  function playSfxForLog(entry) {
+    if (!entry || isVoiceMuted) return;
+    const tag = String(entry.tag || "").toUpperCase();
+    const txt = String(entry.text || "").toUpperCase();
+    if (tag === "PLAN") {
+      if (txt.startsWith("OPEN_APP") || txt.startsWith("OPEN_URL") || txt.startsWith("SEARCH_WEB") || txt.startsWith("FOCUS_WINDOW")) JarvisSfx.playPortalOpen();
+      else if (txt.startsWith("CLICK")) JarvisSfx.playClickBlip();
+      else if (txt.startsWith("TYPE")) JarvisSfx.playTypeChime();
+      else if (txt.startsWith("SCROLL")) JarvisSfx.playScrollGlide();
+      else if (txt.startsWith("DONE")) JarvisSfx.playUplinkConfirm();
+    } else if (tag === "REMOTE") { JarvisSfx.playUplinkConfirm(); }
+  }
+
+  function appendLog(entry, playSound = false) {
+    const div = document.createElement("div"); div.className = entry.tag;
+    div.innerHTML = `<em>[${escapeHtml(entry.t)}] [${escapeHtml(entry.tag)}]</em> ${escapeHtml(entry.text)}`;
+    logContainer.appendChild(div); logContainer.scrollTop = logContainer.scrollHeight;
+    if (playSound) playSfxForLog(entry);
+  }
+
+  // ---- SSE STREAM ----
+  function connectStream() {
+    if (eventSource) { eventSource.close(); eventSource = null; }
+    if (!token) return;
+    eventSource = new EventSource(`/api/stream?token=${encodeURIComponent(token)}`);
+    eventSource.onmessage = (e) => {
+      try {
+        const payload = JSON.parse(e.data);
+        const ev = payload.event; const d = payload.data || {};
+        if (ev === "state") {
+          if (d.visual && !isSpeakingAudio) pill.className = `pill ${d.visual}`;
+          if (d.note && !isSpeakingAudio) pillText.textContent = d.note;
+          if (d.visual === "THINKING") JarvisSfx.playScanPulse();
+        } else if (ev === "window_mode") {
+          if (!isRemote && typeof d.float === "boolean") applyFloatUiState(d.float, d.topmost);
+        } else if (ev === "remote") {
+          if (!isRemote && !settingOverlay.hidden) renderRemoteInfo(d);
+        } else if (ev === "voice") {
+          if (d.model) currentTtsModel = d.model;
+          if (d.voice) { currentTtsVoice = d.voice; if (voiceBadge) voiceBadge.textContent = `🎙️ ${currentTtsVoice}`; }
+        } else if (ev === "busy") {
+          isBusy = Boolean(d.busy); stopBtn.hidden = !isBusy; sendBtn.hidden = isBusy;
+          if (isBusy) pauseListeningForSystem(); else if (!isSpeakingAudio) scheduleMicRestart(220);
+        } else if (ev === "chat_audio") {
+          pendingVoice.delete(d.id);
+          if (d.audio_id) {
+            if (!speechText) playCachedAudio(d.audio_id);
+            else setTimeout(() => { if (!playedAudioIds.has(d.audio_id)) playCachedAudio(d.audio_id); }, 900);
+          }
+        } else if (ev === "chat") {
+          seenChat.add(chatKey(d));
+          if (d.audio_pending) pendingVoice.add(d.id);
+          if (d.role === "omni") {
+            // Text appears the instant it exists; the voice starts right behind it
+            // (generated in parallel on the server), so text and speech stay in sync.
+            appendChat(d.role, d.text, d.t);
+            if (d.audio_id && !isVoiceMuted) playCachedAudio(d.audio_id);
+            else {
+              if (!d.audio_pending && !isVoiceMuted) JarvisSfx.playVoiceComm();
+              if (!d.audio_pending && !isBusy) scheduleMicRestart(200);
+            }
+          } else { appendChat(d.role, d.text, d.t); }
+        } else if (ev === "log") { appendLog(d, true); }
+        else if (ev === "squad") { renderSquad(d.squad); }
+        else if (ev === "approval") { showApproval(d); }
+        else if (ev === "approval_done") { approveOverlay.hidden = true; if (!isBusy && !isSpeakingAudio) scheduleMicRestart(200); }
+        else if (ev === "need_key") { if (!isRemote) openSettingModal(); }
+      } catch (_) {}
+    };
+    eventSource.onerror = () => { if (eventSource) eventSource.close(); setTimeout(connectStream, 2500); };
+  }
+
+  async function pollTelemetry() {
+    if (!token) return;
+    try {
+      const res = await fetch("/api/telemetry", { headers: getHeaders(false) });
+      if (!res.ok) return;
+      const t = await res.json();
+      document.querySelector("#r-cpu b").textContent = Math.round(t.cpu) + "%";
+      document.querySelector("#r-ram b").textContent = Math.round(t.ram.percent) + "%";
+      document.querySelector("#r-disk b").textContent = Math.round(t.disk.percent) + "%";
+      if (t.battery) { document.querySelector("#r-bat b").textContent = t.battery.percent + "%"; if (battText) battText.textContent = `${t.battery.percent}%`; }
+      else { document.querySelector("#r-bat b").textContent = "AC"; if (battText) battText.textContent = "AC"; }
+      document.getElementById("meta").textContent = `${t.host} • RAM ${t.ram.used_gb.toFixed(1)}/${t.ram.total_gb.toFixed(1)} GB`;
+    } catch (_) {}
+  }
+
+  async function syncStateIncremental() {
+    if (!token) return;
+    try {
+      const res = await fetch("/api/state", { headers: getHeaders(false) });
+      if (!res.ok) return;
+      const snap = await res.json();
+      const newBusy = Boolean(snap.busy);
+      if (newBusy !== isBusy) { isBusy = newBusy; stopBtn.hidden = !isBusy; sendBtn.hidden = isBusy; }
+      if (snap.squad) renderSquad(snap.squad);
+      if (Array.isArray(snap.chat)) {
+        snap.chat.forEach((c) => {
+          if (!seenChat.has(chatKey(c))) {
+            seenChat.add(chatKey(c)); appendChat(c.role, c.text, c.t);
+            if (c.tts_attempted && !c.audio_id) pendingVoice.add(c.id);
+          }
+          if (c.audio_id && pendingVoice.delete(c.id)) playCachedAudio(c.audio_id);
+        });
+      }
+    } catch (_) {}
+  }
+
+  async function loadState() {
+    await ensureToken();
+    if (isRemote && !token) { pinOverlay.hidden = false; if (pinLoginInput) pinLoginInput.focus(); renderModes(null, "ASSISTANT"); return false; }
+    try {
+      const res = await fetch("/api/state", { headers: getHeaders(false) });
+      if (res.status === 401 && isRemote) { localStorage.removeItem("omni_remote_token"); token = ""; pinOverlay.hidden = false; return false; }
+      if (!res.ok) { renderModes(null, "ASSISTANT"); return false; }
+      const snap = await res.json();
+      if (!isRemote && !snap.has_key) openSettingModal();
+      if (snap.tts_model) currentTtsModel = snap.tts_model;
+      if (snap.tts_voice) { currentTtsVoice = snap.tts_voice; if (voiceBadge) voiceBadge.textContent = `🎙️ ${currentTtsVoice}`; }
+
+      isBusy = Boolean(snap.busy);
+      pill.className = `pill ${snap.visual || "WAKE"}`; pillText.textContent = snap.note || "Standby";
+      stopBtn.hidden = !isBusy; sendBtn.hidden = isBusy;
+      renderModes(snap.modes, snap.mode); renderSquad(snap.squad);
+
+      chat.innerHTML = ""; renderedKeys.length = 0;
+      if (snap.chat && snap.chat.length > 0) {
+        snap.chat.forEach((c) => { seenChat.add(chatKey(c)); if (c.audio_id) playedAudioIds.add(c.audio_id); appendCallChat(c.role, c.text, c.t); });
+      } else if (chatEmpty) { chat.appendChild(chatEmpty); }
+
+      logContainer.innerHTML = "";
+      if (snap.logs && snap.logs.length > 0) snap.logs.forEach((l) => appendLog(l, false));
+      if (snap.approvals && snap.approvals.length > 0) showApproval(snap.approvals[0]);
+      return true;
+    } catch (_) { renderModes(null, "ASSISTANT"); return false; }
+  }
+
+  function appendCallChat(role, text, timeStr) {
+    const clean = String(text || "").trim();
+    if (!clean) return;
+    updateTranscriptBox(role, clean);
+    if (chatEmpty && chatEmpty.parentElement) chatEmpty.remove();
+    const div = document.createElement("div"); div.className = `msg ${role}`;
+    div.innerHTML = `<div>${escapeHtml(clean)}</div><time>${timeStr || new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>`;
+    chat.appendChild(div); chat.scrollTop = chat.scrollHeight;
+  }
+
+  async function init() {
+    initOrb(); resizeOrb(); renderOrb(); updateMicUi(); renderModes(null, "ASSISTANT");
+    const params = new URLSearchParams(window.location.search);
+    const pairPin = params.get("pair");
+    if (pairPin) {
+      try { params.delete("pair"); const q = params.toString(); window.history.replaceState({}, "", window.location.pathname + (q ? "?" + q : "")); } catch (_) {}
+      await pairWithPin(pairPin);
+    }
+    const ok = await loadState();
+    if (ok) { await fetchVoicesCatalog(); connectStream(); }
+    pollTelemetry();
+    setInterval(pollTelemetry, 3500);
+    setInterval(() => { if (token && (isRemote || isBusy)) syncStateIncremental(); }, 1500);
+  }
+
+  init();
+})();
