@@ -1028,7 +1028,7 @@ class TestVisitClockNews(Base):
         import pathlib as _pl
         server_src = _pl.Path(server.__file__).read_text(encoding="utf-8")
         self.assertIn("৩-৪ বাক্যে", server_src)   # spoken summary stays short
-        self.assertIn("বাকিগুলো মুখে বলবে না", server_src)
+        self.assertIn("বাকি খবর মুখে বলবে না", server_src)
         html = self._read("index.html")
         self.assertIn("hudClock", html)
         self.assertRegex(html, r"/app\.js\?v=\d+_\d+")
@@ -1117,7 +1117,7 @@ class TestStartupFastBangla(Base):
         def fake_post(base, path, body, headers, timeout=0):
             calls.append((path, body))
             if len(calls) == 1:
-                return 500, "err"
+                return 500, '{"error": {"message": "boom"}}'
             payload = {"candidates": [{"content": {"parts": [
                 {"text": json.dumps({"speech_text": "আজকের খবর বলছি Sir।",
                                      "titles_bn": ["বাংলা শিরোনাম"]}, ensure_ascii=False)}]}}]}
@@ -1128,14 +1128,80 @@ class TestStartupFastBangla(Base):
                 mock.patch.object(server.config, "model_name", return_value="model-a"):
             out = server._bangla_news_brief(
                 [{"title": "English title", "source": "BBC", "summary": "s"}], "এখন সকাল সময়।")
-        self.assertEqual(len(calls), 2)  # fell back to the next brain model after the 500
+        self.assertEqual(len(calls), 2)  # retried after the 500, then succeeded
         self.assertIn("model-a", calls[0][0])
-        self.assertNotIn("model-a", calls[1][0])
-        gen = calls[0][1]["generationConfig"]
+        body0 = calls[0][1]
+        # EXACTLY like the working brain (agent.decide): system instruction,
+        # JSON mime, MINIMAL thinking — the missing pieces that made the
+        # news call fail silently on Sir's PC before.
+        self.assertIn("system_instruction", body0)
+        gen = body0["generationConfig"]
+        self.assertEqual(gen.get("responseMimeType"), "application/json")
+        self.assertEqual(gen.get("thinkingConfig"), {"thinkingLevel": "MINIMAL"})
         self.assertGreaterEqual(gen["maxOutputTokens"], 2000)  # no truncated JSON
-        self.assertIn("সকাল", calls[0][1]["contents"][0]["parts"][0]["text"])  # context reaches the brain
+        self.assertIn("সকাল", body0["contents"][0]["parts"][0]["text"])  # context reaches the brain
         self.assertEqual(out["titles_bn"], ["বাংলা শিরোনাম"])
         self.assertIn("খবর", out["speech_text"])
+
+    def test_bangla_brief_plain_and_titles_layers(self):
+        # JSON layers answer garbage -> plain spoken-text layer + titles-only
+        # layer must still produce the spoken brief and Bangla titles.
+        def fake_post(base, path, body, headers, timeout=0):
+            gen = body.get("generationConfig", {})
+            prompt = body["contents"][0]["parts"][0]["text"]
+            text = prompt
+            if gen.get("responseMimeType") == "application/json" and "speech_text" in prompt:
+                payload = {"candidates": [{"content": {"parts": [{"text": "এটা JSON নয়"}]}}]}
+            elif gen.get("responseMimeType") == "application/json":
+                payload = {"candidates": [{"content": {"parts": [
+                    {"text": json.dumps({"titles_bn": ["শুধু শিরোনাম বাংলা"]}, ensure_ascii=False)}]}}]}
+            else:
+                payload = {"candidates": [{"content": {"parts": [
+                    {"text": "শুভ দুপুর Sir। আজকের খবর বলছি, শেষে আপনার কথা শুনব।"}]}}]}
+            return 200, json.dumps(payload)
+
+        with mock.patch.object(server, "_post_json_keepalive", fake_post), \
+                mock.patch.object(server.config, "api_key", return_value="KEY"), \
+                mock.patch.object(server.config, "model_name", return_value="model-a"):
+            out = server._bangla_news_brief(
+                [{"title": "English title", "source": "BBC", "summary": "s"}], "এখন দুপুর সময়।")
+        self.assertIsNotNone(out)
+        self.assertIn("শুভ দুপুর", out["speech_text"])  # plain-text layer spoke
+        self.assertEqual(out["titles_bn"], ["শুধু শিরোনাম বাংলা"])  # titles layer filled
+
+    def test_grounded_news_when_rss_empty(self):
+        # No RSS items -> the brain fetches today's headlines itself
+        # (grounded search), already in Bangla, and build_startup_brief
+        # puts them on screen with their sources.
+        def fake_post(base, path, body, headers, timeout=0):
+            self.assertIn("tools", body)  # google_search grounding requested
+            payload = {"candidates": [{"content": {"parts": [
+                {"text": json.dumps(
+                    {"speech_text": "শুভ দুপুর Sir, ইন্টারনেটের খবর বলছি।",
+                     "headlines": [{"title_bn": "আজকের বড় খবর", "source": "বিবিসি"},
+                                   {"title_bn": "দ্বিতীয় খবর", "source": "প্রথম আলো"}]},
+                    ensure_ascii=False)}]}}]}
+            return 200, json.dumps(payload)
+
+        with mock.patch.object(server, "_post_json_keepalive", fake_post), \
+                mock.patch.object(server.config, "api_key", return_value="KEY"), \
+                mock.patch.object(server.config, "model_name", return_value="model-a"):
+            out = server._bangla_news_brief([], "এখন দুপুর সময়।")
+        self.assertEqual(out["titles_bn"], ["আজকের বড় খবর", "দ্বিতীয় খবর"])
+        self.assertEqual(out["sources"], ["বিবিসি", "প্রথম আলো"])
+        fm = mock.Mock()
+        fm.last_unfinished.return_value = None
+        fm.recent_tasks.return_value = []
+        with mock.patch.object(server.config, "startup_settings", return_value={"brief": True, "news": True}), \
+                mock.patch.object(server, "MEMORY", fm), \
+                mock.patch.object(server, "_startup_visit_line", return_value=""), \
+                mock.patch.object(server.news, "fetch_top_news", return_value=[]), \
+                mock.patch.object(server, "_bangla_news_brief", return_value=out):
+            payload = server.build_startup_brief(include_news=True, complete=True)
+        self.assertEqual([n["title_bn"] for n in payload["news"]], ["আজকের বড় খবর", "দ্বিতীয় খবর"])
+        self.assertEqual(payload["news"][0]["title"], "আজকের বড় খবর")  # screen title itself Bangla
+        self.assertEqual(payload["news"][0]["source"], "বিবিসি")
+        self.assertIn("ইন্টারনেটের খবর", payload["speech_text"])
 
     def test_brief_context_has_last_visit_and_topics(self):
         mem = task_memory.TaskMemory(os.path.join(tempfile.mkdtemp(), "mem.json"))
@@ -1203,6 +1269,8 @@ class TestStartupFastBangla(Base):
         self.assertIn("audioUnlockBanner.hidden = false", js)  # tap hint while waiting
         self.assertIn("speakBriefOnce", js)  # START AI: brief first, then listen
         self.assertIn("speakStartupText(brief.speech_text, beginListening)", js)
+        self.assertNotIn("if (speak) queueStartupSpeech(speech)", js)  # auto-speak on open, no START AI needed
+        self.assertIn("শেষ হলে শুনবে", js)  # START AI never cuts the auto-spoken brief
 
 
 class TestStepAnnounce(Base):

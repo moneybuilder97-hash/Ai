@@ -741,66 +741,196 @@ def _startup_reminder(task: dict) -> str:
 
 
 def _bangla_news_brief(items: list[dict], context: str = "") -> dict | None:
-    """ONE brain call for the whole spoken startup brief (Sir: everything
-    brain-made, nothing hard-coded): greeting + last-visit / what-he-was-
-    doing context + short Bangla news summary, plus Bangla titles for the
-    screen. Uses the SAME keepalive transport and model fallbacks as the
-    brain itself — the previous single-model raw HTTP call could silently
-    fail on Sir's PC, leaving English titles and no spoken news.
-    Returns {"speech_text", "titles_bn"} or None on any failure."""
+    """The WHOLE spoken startup brief, made by Sir's brain (Gemini) — nothing
+    hard-coded: greeting + last-visit / what-he-was-doing context + short
+    Bangla news summary, plus Bangla titles for the screen.
+
+    Uses the EXACT payload the working brain uses (agent.decide): system
+    instruction + responseMimeType json + thinking MINIMAL first, then a
+    temperature config, per model, with the brain's model fallbacks. The
+    previous version omitted responseMimeType/thinkingConfig, so on Sir's
+    PC the reply came back unparseable and everything silently failed.
+
+    Layered so one bad reply cannot kill the brief: full JSON (speech +
+    titles) -> grounded-search headlines when RSS gave nothing -> plain
+    spoken-text call -> titles-only translation call. Every failure is
+    logged to the NEWS log line so Sir can see WHY in the LOG panel.
+    Returns {"speech_text", "titles_bn", "sources"} or None."""
     if os.environ.get("OMNI_NEWS_BANGLA") == "0":
         return None
     key = config.api_key()
     if not key:
+        STATE.log("NEWS", "Bangla brief skipped: API key নেই।")
         return None
-    listing_lines = []
-    for i, it in enumerate(items or [], 1):
-        listing_lines.append(f"{i}. [{it.get('source', '')}] {it.get('title', '')} — {it.get('summary', '')}"[:300])
-    _news_part = ""
-    if listing_lines:
-        _news_part = ("আজকের খবর (সবচেয়ে গুরুত্বপূর্ণ ২-৩টা মোট ৩-৪ বাক্যে source-এর নামসহ বলবে, বাকিগুলো মুখে বলবে না):\n"
-                      + "\n".join(listing_lines) + " ")
-    prompt = (
-        "তুমি Omni, Sir-এর personal assistant। নিচের প্রসঙ্গ ব্যবহার করে শুধু JSON দাও, কোনো ব্যাখ্যা নয়: "
-        "{\"speech_text\": \"...\", \"titles_bn\": [\"...\"]}। "
-        f"প্রসঙ্গ: {context} "
-        "speech_text হবে পরিষ্কার বাংলায় মুখে বলার মতো স্বাভাবিক কথা: শুরুতে সময় অনুযায়ী সালাম, তারপর প্রসঙ্গে থাকা শেষ আগমন ও আগের কাজের কথা নিজের ভাষায় এক-দুই বাক্যে, "
-        + _news_part
-        + "শেষে স্বাভাবিকভাবে বলবে এখন Sir-এর কথা শোনার জন্য প্রস্তুত। মোট ৪-৭ বাক্য, প্রায় ৩০-৪৫ সেকেন্ডে বলা যায় এমন। "
-        "titles_bn হবে প্রতিটা শিরোনামের স্বাভাবিক বাংলা অনুবাদ একই ক্রমে (খবর না থাকলে খালি তালিকা)।"
-    )
+    items = items or []
     base = config.get("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com").rstrip("/")
     candidates: list[str] = []
     for _m in (config.model_name(), "gemini-3.5-flash-lite", "gemini-3.8-flash"):
         if _m and _m not in candidates:
             candidates.append(_m)
-    payload = {"contents": [{"role": "user", "parts": [{"text": prompt}]}],
-               "generationConfig": {"temperature": 0.4, "maxOutputTokens": 2500}}
-    for _model in candidates:
+    _system = "তুমি Omni, Sir-এর personal assistant। সব কথা পরিষ্কার বাংলায় বলবে।"
+
+    def _call(prompt: str, json_mode: bool = True, grounded: bool = False,
+              max_tokens: int = 2500):
+        """One brain call mirroring agent.decide's transport exactly.
+        Returns (text_or_None, last_error)."""
+        last_err = "no response"
+        for model in candidates:
+            model_dead = False
+            stop_all = False
+            for fast_cfg in (True, False):
+                if model_dead or stop_all:
+                    break
+                gen: dict = {"maxOutputTokens": max_tokens}
+                if json_mode:
+                    gen["responseMimeType"] = "application/json"
+                if fast_cfg:
+                    gen["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
+                else:
+                    gen["temperature"] = 0.3
+                body = {"system_instruction": {"parts": [{"text": _system}]},
+                        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                        "generationConfig": gen}
+                if grounded:
+                    body["tools"] = [{"google_search": {}}]
+                for _attempt in range(2):
+                    try:
+                        status, raw_text = _post_json_keepalive(
+                            base, f"/v1beta/models/{model}:generateContent", body,
+                            {"x-goog-api-key": key}, timeout=25)
+                    except Exception as e:
+                        last_err = f"{model} network: {e}"
+                        continue
+                    if status != 200:
+                        try:
+                            msg = json.loads(raw_text)["error"]["message"]
+                        except Exception:
+                            msg = str(raw_text)[:160]
+                        last_err = f"{model} HTTP {status}: {msg}"
+                        if status == 401:
+                            stop_all = True
+                            break
+                        if status == 404:
+                            model_dead = True
+                            break
+                        if status == 400 and fast_cfg:
+                            break
+                        continue
+                    try:
+                        return extract_text(json.loads(raw_text)), ""
+                    except Exception as e:
+                        last_err = f"{model} bad response: {e}"
+                        continue
+            if stop_all:
+                break
+        return None, last_err
+
+    def _loads(text):
+        if not text:
+            return None
+        t = text.replace("```json", " ").replace("```", " ").strip()
+        s, e = t.find("{"), t.rfind("}")
         try:
-            _status, _raw = _post_json_keepalive(
-                base, f"/v1beta/models/{_model}:generateContent", payload,
-                {"x-goog-api-key": key}, timeout=25)
+            if s != -1 and e > s:
+                return json.loads(t[s:e + 1])
+            return json.loads(t)
         except Exception:
-            continue
-        if _status != 200:
-            continue
-        try:
-            _text_out = extract_text(json.loads(_raw))
-        except Exception:
-            continue
-        _text_out = _text_out.replace("```json", " ").replace("```", " ").strip()
-        _s, _e = _text_out.find("{"), _text_out.rfind("}")
-        if _s == -1 or _e <= _s:
-            continue
-        try:
-            _obj = json.loads(_text_out[_s:_e + 1])
-        except Exception:
-            continue
-        _speech = str(_obj.get("speech_text") or "").strip()
-        _titles = [str(_x).strip() for _x in (_obj.get("titles_bn") or []) if str(_x).strip()]
-        if _speech:
-            return {"speech_text": _speech, "titles_bn": _titles}
+            return None
+
+    def _clean_titles(raw_titles):
+        return [str(x).strip()[:220] for x in (raw_titles or []) if str(x).strip()]
+
+    speech = ""
+    titles: list[str] = []
+    sources: list[str] = []
+    errs: list[str] = []
+    listing_lines = []
+    for i, it in enumerate(items, 1):
+        listing_lines.append(f"{i}. [{it.get('source', '')}] {it.get('title', '')} — {it.get('summary', '')}"[:300])
+
+    # Layer 1: one JSON call -> spoken brief + Bangla titles.
+    if items:
+        prompt = ("নিচের প্রসঙ্গ ব্যবহার করে শুধু JSON দাও, কোনো ব্যাখ্যা নয়: "
+                  "{\"speech_text\": \"...\", \"titles_bn\": [\"...\"]}। "
+                  f"প্রসঙ্গ: {context} "
+                  "speech_text হবে পরিষ্কার বাংলায় মুখে বলার মতো স্বাভাবিক কথা: শুরুতে সময় অনুযায়ী সালাম, "
+                  "তারপর প্রসঙ্গে থাকা শেষ আগমন ও আগের কাজের/বিষয়ের কথা নিজের ভাষায় এক-দুই বাক্যে, এরপর "
+                  "সবচেয়ে গুরুত্বপূর্ণ ২-৩টা খবর মোট ৩-৪ বাক্যে source-এর নামসহ (বাকি খবর মুখে বলবে না), "
+                  "শেষে স্বাভাবিকভাবে বলবে এখন Sir-এর কথা শোনার জন্য প্রস্তুত। মোট ৪-৭ বাক্য। "
+                  "titles_bn হবে প্রতিটা শিরোনামের স্বাভাবিক বাংলা অনুবাদ একই ক্রমে।\n"
+                  + "\n".join(listing_lines))
+        _text, _err = _call(prompt)
+        _obj = _loads(_text) if _text else None
+        if isinstance(_obj, dict):
+            speech = str(_obj.get("speech_text") or "").strip()
+            titles = _clean_titles(_obj.get("titles_bn"))
+        elif _err:
+            errs.append(f"full: {_err}")
+
+    # Layer 2: RSS gave nothing -> the brain itself fetches today's news
+    # from the internet (grounded search) and answers in Bangla.
+    if not items:
+        prompt_g = (f"প্রসঙ্গ: {context} "
+                    "ইন্টারনেটে আজকের সবচেয়ে গুরুত্বপূর্ণ ৫টা খবর খুঁজে শুধু JSON দাও: "
+                    "{\"speech_text\": \"...\", \"headlines\": [{\"title_bn\": \"...\", \"source\": \"...\"}]}। "
+                    "headlines-এর title_bn হবে প্রতিটা খবরের বাংলায় শিরোনাম, source হবে খবরের মাধ্যমের নাম বাংলায়। "
+                    "speech_text হবে পরিষ্কার বাংলায় মুখে বলার মতো: শুরুতে সময় অনুযায়ী সালাম, তারপর প্রসঙ্গের "
+                    "শেষ আগমন ও আগের বিষয়ের কথা এক-দুই বাক্যে, এরপর সবচেয়ে গুরুত্বপূর্ণ ২-৩টা খবর source-সহ, "
+                    "শেষে স্বাভাবিকভাবে এখন Sir-এর কথা শোনার জন্য প্রস্তুত বলবে। মোট ৪-৬ বাক্য।")
+        _text, _err = _call(prompt_g, grounded=True)
+        _obj = _loads(_text) if _text else None
+        if not isinstance(_obj, dict):
+            _text2, _err2 = _call(prompt_g, json_mode=False, grounded=True, max_tokens=1500)
+            _obj2 = _loads(_text2) if _text2 else None
+            if isinstance(_obj2, dict):
+                _obj, _err = _obj2, ""
+            elif _err2:
+                _err = _err2
+        if isinstance(_obj, dict):
+            speech = str(_obj.get("speech_text") or "").strip()
+            for _h in (_obj.get("headlines") or []):
+                if isinstance(_h, dict) and str(_h.get("title_bn") or "").strip():
+                    titles.append(str(_h["title_bn"]).strip()[:220])
+                    sources.append(str(_h.get("source") or "").strip()[:60])
+            if not titles:
+                titles = _clean_titles(_obj.get("titles_bn"))
+        elif _err:
+            errs.append(f"grounded: {_err}")
+
+    # Layer 3: plain spoken-text call (no JSON to break).
+    if not speech:
+        prompt_p = (f"প্রসঙ্গ: {context} "
+                    + (("আজকের খবর:\n" + "\n".join(listing_lines) + " ") if listing_lines else "")
+                    + "শুধু মুখে বলার কথাটা লেখো, কোনো JSON নয়, কোনো ব্যাখ্যা নয়। সময় অনুযায়ী সালাম, "
+                      "প্রসঙ্গের শেষ আগমন ও আগের বিষয়ের কথা, গুরুত্বপূর্ণ ২-৩টা খবর source-সহ (খবর থাকলে), "
+                      "শেষে এখন Sir-এর কথা শোনার জন্য প্রস্তুত — মোট ৪-৬ বাক্য, পরিষ্কার বাংলায়।")
+        _text, _err = _call(prompt_p, json_mode=False, max_tokens=900)
+        if _text and _text.strip():
+            speech = re.sub(r"\s+", " ", _text).strip()
+        elif _err:
+            errs.append(f"plain: {_err}")
+
+    # Layer 4: titles-only translation (short output, hard to break).
+    if items and len(titles) < len(items):
+        numbered = "\n".join(f"{i}. {it.get('title', '')}" for i, it in enumerate(items, 1))
+        prompt_t = ("নিচের শিরোনামগুলো স্বাভাবিক বাংলায় অনুবাদ করে শুধু JSON দাও: "
+                    "{\"titles_bn\": [\"...\"]} — প্রতিটা শিরোনামের বাংলা, একই ক্রমে, কোনো ব্যাখ্যা নয়।\n"
+                    + numbered)
+        _text, _err = _call(prompt_t, max_tokens=1200)
+        _obj = _loads(_text) if _text else None
+        if isinstance(_obj, dict):
+            _got = _clean_titles(_obj.get("titles_bn"))
+            if len(_got) > len(titles):
+                titles = _got
+        elif _err:
+            errs.append(f"titles: {_err}")
+
+    if items:
+        titles = titles[:len(items)]
+    if speech or titles:
+        STATE.log("NEWS", f"Bangla brief ok: speech {len(speech)} chars, Bangla titles {len(titles)}/{len(items) if items else '?'}")
+        return {"speech_text": speech, "titles_bn": titles, "sources": sources}
+    STATE.log("NEWS", "Bangla brief FAILED (সব brain layer): " + ("; ".join(errs) or "no brain response")[:300])
     return None
 
 def build_startup_brief(include_news: bool = True, complete: bool = True, on_items=None) -> dict:
@@ -882,9 +1012,20 @@ def build_startup_brief(include_news: bool = True, complete: bool = True, on_ite
     if complete:
         _bn = _bangla_news_brief(items, _opening_context)
         if _bn:
-            for _idx, _title_bn in enumerate(_bn.get("titles_bn") or []):
-                if _title_bn and _idx < len(items):
-                    items[_idx]["title_bn"] = _title_bn[:220]
+            if items:
+                for _idx, _title_bn in enumerate(_bn.get("titles_bn") or []):
+                    if _title_bn and _idx < len(items):
+                        items[_idx]["title_bn"] = _title_bn[:220]
+            elif settings.get("news"):
+                # RSS empty: the brain's own internet headlines (already Bangla).
+                _srcs = _bn.get("sources") or []
+                for _idx, _tb in enumerate(_bn.get("titles_bn") or []):
+                    if not str(_tb or "").strip():
+                        continue
+                    _src = str(_srcs[_idx] or "").strip()[:60] if _idx < len(_srcs) else ""
+                    items.append({"title": str(_tb)[:220], "title_bn": str(_tb)[:220],
+                                  "source": _src or "Gemini খবর", "link": "",
+                                  "published": "", "summary": ""})
             _bn_speech = str(_bn.get("speech_text") or "").strip()
     # Brain-made opening, or silence — never a written canned sentence.
     speech = _bn_speech

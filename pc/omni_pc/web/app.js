@@ -1979,6 +1979,13 @@
       showToast("START AI — Omni বলছে, শুনুন Sir…");
       return;
     }
+    if (isSpeakingAudio) {
+      // Brief already auto-speaking (flushed by the unlock above) — let it
+      // finish; listening starts automatically when it ends.
+      updateMicUi(); startBargeInMonitor();
+      showToast("START AI — Omni বলছে, শেষ হলে শুনবে…");
+      return;
+    }
     try { stopSpeaking(); } catch (_) {}
     try { JarvisSfx.playMicWake(); } catch (_) {}
     updateMicUi(); startBargeInMonitor();
@@ -2736,7 +2743,10 @@
     const key = brief.id || speech;
     if (speech && brief.complete !== false && key && key !== startupSpokenKey) {
       startupSpokenKey = key;
-      if (speak) queueStartupSpeech(speech);
+      // Sir: the moment the app opens and the brief is ready, Omni starts
+      // speaking on his own — START AI press not required. queueStartupSpeech
+      // unlocks audio now and speaks on the first tap if sound is still locked.
+      queueStartupSpeech(speech);
     }
   }
 
