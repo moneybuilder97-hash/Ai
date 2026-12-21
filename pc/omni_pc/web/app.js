@@ -130,13 +130,6 @@
   const remoteLanInfo = document.getElementById("remoteLanInfo");
   const tunnelStatusText = document.getElementById("tunnelStatusText");
   const toggleTunnelBtn = document.getElementById("toggleTunnelBtn");
-  const fixedUrlText = document.getElementById("fixedUrlText");
-  const cfHostnameInput = document.getElementById("cfHostnameInput");
-  const cfAccountInput = document.getElementById("cfAccountInput");
-  const cfApiTokenInput = document.getElementById("cfApiTokenInput");
-  const cfTunnelTokenInput = document.getElementById("cfTunnelTokenInput");
-  const cfSetupBtn = document.getElementById("cfSetupBtn");
-  const cfSetupMsg = document.getElementById("cfSetupMsg");
   const remoteSessionsText = document.getElementById("remoteSessionsText");
   const settingCloseBtn = document.getElementById("settingCloseBtn");
 
@@ -1133,39 +1126,20 @@
     remoteSessionsText.textContent = `Connected phones: ${info.sessions || 0}`;
     remoteQrImg.src = `/api/remote/qr?token=${encodeURIComponent(token)}&t=${Date.now()}`;
 
-    // Fixed permanent URL (omni-ai named tunnel): identical on every run.
-    const fixedUrl = info.fixed_url || "";
-    if (fixedUrlText) {
-      if (fixedUrl) {
-        fixedUrlText.innerHTML = `🔒 <b style="color:var(--ok)">${escapeHtml(fixedUrl)}</b> — এই লিংকটা সবসময় একই থাকবে। ফোনে bookmark করে রাখুন, বিশ্বের যেকোনো জায়গা থেকে এখানেই OMNI-র সাথে কথা বলা ও PC control করা যাবে।`;
-      } else {
-        fixedUrlText.textContent = "Fixed URL setup হয়নি — নিচে একবার setup করলেই প্রতি run-এ এই একই URL থাকবে। (Quick link ব্যবহার করলে প্রতি restart-এ URL বদলে যায়।)";
-      }
-    }
-    const isFixedLinked = Boolean(fixedUrl) && info.tunnel_kind !== "quick";
     currentTunnelStatus = info.tunnel_status || "OFF";
-    if (currentTunnelStatus === "ONLINE" && info.tunnel_kind === "quick") {
-      tunnelStatusText.style.color = "var(--warn)";
-      tunnelStatusText.textContent = `ONLINE (একবারের Quick link): ${info.public_url} — ⚠️ এটা প্রতি restart-এ বদলে যাবে। স্থায়ী লিংকের জন্য নিচে Fixed URL setup করুন।`;
-      toggleTunnelBtn.textContent = "🛑 STOP OUTSIDE LINK"; toggleTunnelBtn.disabled = false;
-    } else if (currentTunnelStatus === "ONLINE") {
+    if (currentTunnelStatus === "ONLINE") {
       tunnelStatusText.style.color = "var(--ok)";
-      tunnelStatusText.textContent = `ONLINE — Fixed URL: ${info.public_url || fixedUrl} — বিশ্বের যেকোনো জায়গা থেকে ফোন দিয়ে চালাতে পারবেন!`;
-      toggleTunnelBtn.textContent = "🛑 STOP FIXED LINK"; toggleTunnelBtn.disabled = false;
+      tunnelStatusText.textContent = `ONLINE (HTTPS): ${info.public_url} — এই লিংকটা ফোনে খুলুন, 6-digit code দিন, তারপর কথা বলুন ও PC control করুন!`;
+      toggleTunnelBtn.textContent = "🛑 STOP OUTSIDE LINK"; toggleTunnelBtn.disabled = false;
     } else if (currentTunnelStatus === "DOWNLOADING") {
       tunnelStatusText.style.color = "var(--p)"; tunnelStatusText.textContent = "Cloudflare Tunnel ডাউনলোড হচ্ছে (~30MB)... অপেক্ষা করুন।";
       toggleTunnelBtn.textContent = "⏳ DOWNLOADING..."; toggleTunnelBtn.disabled = true;
     } else if (currentTunnelStatus === "STARTING") {
-      tunnelStatusText.style.color = "var(--warn)";
-      tunnelStatusText.textContent = fixedUrl ? `Fixed URL চালু হচ্ছে: ${fixedUrl} ...` : "সুরক্ষিত HTTPS লিংক চালু হচ্ছে...";
+      tunnelStatusText.style.color = "var(--warn)"; tunnelStatusText.textContent = "সুরক্ষিত HTTPS লিংক চালু হচ্ছে... লিংকটা এখানেই দেখাবে।";
       toggleTunnelBtn.textContent = "⏳ STARTING..."; toggleTunnelBtn.disabled = true;
     } else if (currentTunnelStatus === "ERROR") {
       tunnelStatusText.style.color = "var(--bad)"; tunnelStatusText.textContent = info.tunnel_error || "টানেল চালু করা যায়নি।";
-      toggleTunnelBtn.textContent = isFixedLinked ? "🔒 RETRY FIXED LINK" : "🌐 RETRY OUTSIDE LINK (HTTPS)"; toggleTunnelBtn.disabled = false;
-    } else if (fixedUrl) {
-      tunnelStatusText.style.color = "var(--t2)";
-      tunnelStatusText.textContent = `Fixed URL তৈরি আছে: ${fixedUrl} — START FIXED LINK চাপলেই এই একই লিংক আবার live হবে।`;
-      toggleTunnelBtn.textContent = "🔒 START FIXED LINK"; toggleTunnelBtn.disabled = false;
+      toggleTunnelBtn.textContent = "🌐 RETRY OUTSIDE LINK (HTTPS)"; toggleTunnelBtn.disabled = false;
     } else {
       tunnelStatusText.style.color = "var(--t2)"; tunnelStatusText.textContent = "লোকাল Wi-Fi তে সংযুক্ত। বাইরে (Mobile Data) থেকে চালাতে নিচের বাটন চাপুন:";
       toggleTunnelBtn.textContent = "🌐 ENABLE OUTSIDE LINK (HTTPS)"; toggleTunnelBtn.disabled = false;
@@ -1204,37 +1178,6 @@
     });
   }
 
-  if (cfSetupBtn) {
-    cfSetupBtn.addEventListener("click", async () => {
-      JarvisSfx.playPortalOpen();
-      if (cfSetupMsg) { cfSetupMsg.style.color = "var(--p)"; cfSetupMsg.textContent = "Fixed URL (omni-ai tunnel) তৈরি/সেভ করা হচ্ছে..."; }
-      cfSetupBtn.disabled = true;
-      try {
-        const res = await fetch("/api/remote/tunnel-setup", {
-          method: "POST", headers: getHeaders(true),
-          body: JSON.stringify({
-            hostname: cfHostnameInput ? cfHostnameInput.value.trim() : "",
-            account_id: cfAccountInput ? cfAccountInput.value.trim() : "",
-            api_token: cfApiTokenInput ? cfApiTokenInput.value.trim() : "",
-            tunnel_token: cfTunnelTokenInput ? cfTunnelTokenInput.value.trim() : "",
-          }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (cfSetupMsg) {
-          cfSetupMsg.style.color = data.ok ? "var(--ok)" : "var(--bad)";
-          cfSetupMsg.textContent = data.message || data.error || (data.ok ? "Fixed URL তৈরি হয়েছে!" : "Setup হয়নি।");
-        }
-        if (cfApiTokenInput) cfApiTokenInput.value = "";
-        if (cfTunnelTokenInput) cfTunnelTokenInput.value = "";
-        if (data.fixed_url) renderRemoteInfo(data);
-        showToast(data.ok ? "🔒 Fixed URL তৈরি — এই লিংক কখনো বদলাবে না!" : "Fixed URL setup হয়নি — উপরের বার্তা দেখুন।");
-      } catch (_) {
-        if (cfSetupMsg) { cfSetupMsg.style.color = "var(--bad)"; cfSetupMsg.textContent = "সার্ভারের সাথে যোগাযোগ হয়নি।"; }
-      }
-      cfSetupBtn.disabled = false;
-    });
-  }
-
   async function pairWithPin(pin) {
     const clean = String(pin || "").replace(/\D+/g, "").slice(0, 6);
     if (clean.length !== 6) { pinLoginErr.textContent = "৬ সংখ্যার সঠিক কোড লিখুন।"; return false; }
@@ -1266,6 +1209,9 @@
 
   // ---- BARGE-IN MONITOR ----
   async function startBargeInMonitor() {
+    // On phone (remote) clients the SpeechRecognition mic must have the device
+    // to itself — a second getUserMedia stream can silence it on Android Chrome.
+    if (isRemote) return;
     if (bargeStream || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
@@ -1771,9 +1717,64 @@
     };
   }
 
+  // ---- MIC FALLBACK RECORDER (phones/browsers without SpeechRecognition) ----
+  // Tap mic -> speak -> tap again: the recording is transcribed on the PC
+  // (POST /api/stt) and sent as a normal command, so Sir's voice reaches OMNI
+  // from ANY phone browser, even where webkitSpeechRecognition is missing.
+  let fallbackRec = null;
+  let fallbackChunks = [];
+  let fallbackStream = null;
+  async function toggleFallbackRecord() {
+    if (fallbackRec && fallbackRec.state === "recording") {
+      try { fallbackRec.stop(); } catch (_) {}
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
+      showToast("এই browser-এ মাইক রেকর্ডিং সাপোর্ট নেই — Chrome ব্যবহার করুন, Sir।");
+      return;
+    }
+    try {
+      fallbackStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (_) {
+      showToast("মাইকের অনুমতি দিন, Sir — browser settings থেকে mic Allow করুন।");
+      return;
+    }
+    const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg"].find((m) => { try { return MediaRecorder.isTypeSupported(m); } catch (_) { return false; } }) || "";
+    fallbackChunks = [];
+    fallbackRec = new MediaRecorder(fallbackStream, mime ? { mimeType: mime } : undefined);
+    fallbackRec.ondataavailable = (e) => { if (e.data && e.data.size) fallbackChunks.push(e.data); };
+    fallbackRec.onstop = async () => {
+      try { fallbackStream.getTracks().forEach((tr) => tr.stop()); } catch (_) {}
+      isListening = false;
+      if (mic) mic.classList.remove("on");
+      const blob = new Blob(fallbackChunks, { type: fallbackRec.mimeType || mime || "audio/webm" });
+      fallbackRec = null; fallbackChunks = [];
+      if (blob.size < 1500) { showToast("কিছু শুনতে পাইনি, Sir — আবার mic চেপে বলুন।"); return; }
+      pill.className = "pill THINKING"; pillText.textContent = "শুনছি Sir — লেখা বানাচ্ছি…";
+      try {
+        await ensureToken();
+        const res = await fetch("/api/stt", { method: "POST", headers: getHeaders(false), body: blob });
+        const data = await res.json().catch(() => ({}));
+        if (data.ok && data.text) {
+          transcriptYou.textContent = data.text;
+          input.value = data.text;
+          composer.dispatchEvent(new Event("submit"));
+        } else {
+          showToast("কথা বুঝতে পারিনি, Sir — আবার চেষ্টা করুন।");
+        }
+      } catch (_) { showToast("সার্ভার সংযোগ বিচ্ছিন্ন।"); }
+    };
+    fallbackRec.start();
+    isListening = true;
+    if (mic) mic.classList.add("on");
+    pill.className = "pill LISTENING"; pillText.textContent = "বলুন Sir — শেষ হলে mic আবার চাপুন";
+    transcriptYou.textContent = "বলুন Mubarak Sir…";
+    showToast("🎙️ রেকর্ড হচ্ছে — কথা শেষ হলে mic-এ আবার ট্যাপ করুন।");
+  }
+
   async function toggleContinuousVoice() {
     await unlockAudioEngine();
-    if (!recognition) { showToast("স্পিচ রিকগনিশন সাপোর্ট নেই।"); return; }
+    if (!recognition) { await toggleFallbackRecord(); return; }
     if (continuousMicMode) {
       // STOP AI: stop instantly and reliably — cancel any pending commit first,
       // discard half-heard text, stop the voice, and stop any running task.

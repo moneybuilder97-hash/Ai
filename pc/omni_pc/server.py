@@ -598,6 +598,70 @@ def cache_tts_audio(text: str, style: str | None = None) -> str | None:
     return audio_id
 
 
+def transcribe_audio(audio_bytes: bytes, mime: str) -> str:
+    """Speech-to-text via Gemini — the mic fallback for browsers without
+    SpeechRecognition (e.g. phone Safari) and a backup on any phone:
+    the browser records audio, POSTs it to /api/stt, we transcribe exactly."""
+    key = config.api_key()
+    if not key:
+        raise RuntimeError("NO_KEY")
+    if not audio_bytes:
+        raise RuntimeError("Empty recording.")
+    mime = (mime or "audio/webm").split(";")[0].strip().lower()
+    if not mime.startswith("audio/"):
+        mime = "audio/webm"
+    base = config.get("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com").rstrip("/")
+    candidates: list[str] = []
+    for m in (config.model_name(), "gemini-3.5-flash-lite", "gemini-3.8-flash"):
+        if m and m not in candidates:
+            candidates.append(m)
+    payload = {
+        "contents": [{"role": "user", "parts": [
+            {"text": "Transcribe this speech EXACTLY as spoken (Bangla/Banglish/English as-is). Return ONLY the transcript text, nothing else."},
+            {"inline_data": {"mime_type": mime, "data": base64.b64encode(audio_bytes).decode()}},
+        ]}],
+        "generationConfig": {"maxOutputTokens": 400},
+    }
+    last_err = "STT failed"
+    for candidate in candidates:
+        conn = http.client.HTTPSConnection(
+            urllib.parse.urlparse(base).hostname or "generativelanguage.googleapis.com",
+            urllib.parse.urlparse(base).port or 443, timeout=30,
+        ) if base.startswith("https") else http.client.HTTPConnection(
+            urllib.parse.urlparse(base).hostname or "generativelanguage.googleapis.com",
+            urllib.parse.urlparse(base).port or 80, timeout=30,
+        )
+        try:
+            path = urllib.parse.urlparse(base).path.rstrip("/") + f"/v1beta/models/{candidate}:generateContent"
+            conn.request("POST", path, json.dumps(payload).encode(),
+                         {"Content-Type": "application/json", "x-goog-api-key": key})
+            resp = conn.getresponse()
+            raw_text = resp.read().decode("utf-8", "ignore")
+            if resp.status != 200:
+                last_err = f"STT API error {resp.status}: {raw_text[:160]}"
+                continue
+            raw = json.loads(raw_text)
+            parts = raw["candidates"][0]["content"]["parts"]
+            text_out = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
+            # Tolerate a JSON-wrapped transcript if a model wraps it anyway.
+            if text_out.startswith("{"):
+                try:
+                    obj = json.loads(text_out)
+                    if isinstance(obj, dict):
+                        text_out = str(obj.get("text") or obj.get("transcript") or text_out)
+                except Exception:
+                    pass
+            return re.sub(r"\s+", " ", text_out).strip()[:600]
+        except Exception as e:
+            last_err = f"STT problem: {e}"
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    raise RuntimeError(last_err)
+
+
 def make_handler(ctx: Ctx):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -817,6 +881,25 @@ def make_handler(ctx: Ctx):
                 return self._json({"error": "bad host"}, 403)
             if not self._origin_ok():
                 return self._json({"error": "unauthorized"}, 401)
+
+            if path == "/api/stt":
+                # Raw audio upload (phone mic fallback) — read it directly,
+                # _body()'s small JSON limit must not touch this stream.
+                if not self._auth_any():
+                    return self._json({"ok": False, "error": "unauthorized"}, 401)
+                n = int(self.headers.get("Content-Length") or 0)
+                if n <= 0 or n > 10_000_000:
+                    return self._json({"ok": False, "error": "empty or too large recording"}, 400)
+                audio = self.rfile.read(n)
+                try:
+                    text = transcribe_audio(audio, self.headers.get("Content-Type", ""))
+                except RuntimeError as e:
+                    err_text = str(e)
+                    STATE.log("STT", err_text[:160])
+                    return self._json({"ok": False, "error": err_text}, 400 if err_text == "NO_KEY" else 502)
+                STATE.log("STT", text[:120])
+                return self._json({"ok": True, "text": text})
+
             data = self._body()
 
             if path == "/api/remote/pair":
@@ -868,25 +951,6 @@ def make_handler(ctx: Ctx):
                 else:
                     REMOTE.start_tunnel_async(lambda inf: STATE.publish("remote", inf))
                 return self._json(REMOTE.info())
-
-            if path == "/api/remote/tunnel-setup":
-                # One-time setup of the PERMANENT omni-ai named tunnel (same URL
-                # every run). Local desktop only — secrets never leave this PC.
-                if not self._auth_local_only():
-                    return self._json({"error": "desktop only"}, 403)
-                ok, msg = REMOTE.setup_fixed_tunnel(
-                    api_token=str(data.get("api_token", "")),
-                    account_id=str(data.get("account_id", "")),
-                    hostname=str(data.get("hostname", "")),
-                    tunnel_token=str(data.get("tunnel_token", "")),
-                )
-                info = REMOTE.info()
-                if ok:
-                    STATE.log("REMOTE", f"Fixed tunnel URL: {info.get('fixed_url')}")
-                    REMOTE.start_tunnel_async(lambda inf: STATE.publish("remote", inf))
-                    STATE.publish("remote", REMOTE.info())
-                return self._json({"ok": ok, "message": msg, "error": "" if ok else msg, **REMOTE.info()},
-                                  200 if ok else 400)
 
             if path == "/api/window/float":
                 if not self._auth_local_only():
@@ -1031,15 +1095,6 @@ def start(ctx: Ctx, port: int = 0) -> ThreadingHTTPServer:
         srv = ThreadingHTTPServer((BIND_HOST, 0), make_handler(ctx))
     ctx.port = srv.server_address[1]
     REMOTE.set_port(ctx.port)
-
-    # Fixed omni-ai tunnel: auto-start on every app run so the permanent URL
-    # (which never changes) is live as soon as OMNI starts — phone bookmarks,
-    # QR codes and pairs keep working across restarts.
-    try:
-        if REMOTE.fixed_configured():
-            REMOTE.start_tunnel_async(lambda inf: STATE.publish("remote", inf))
-    except Exception:
-        pass
 
     _LIVE_POOL.prewarm_async()
 

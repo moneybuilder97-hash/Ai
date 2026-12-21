@@ -39,13 +39,12 @@ Extract করে যেকোনো একটা চালালেই হব�
 - **Agent Mode blueprint (নকশা):** কাজ পেলেই প্রথমে মূল এজেন্ট (NEXUS-PLANNER) নকশা বানিয়ে ধাপগুলো সহকারী এজেন্টদের মধ্যে ভাগ করে দেয় — SPECTRA-VISION স্ক্রিন দেখে জায়গা চিনবে, EXECUTOR-BOT কাজ করবে, GUARDIAN-CORE নিরাপত্তা দেখবে। HUD-এর 4-AGENT SQUAD কার্ডের নিচে নকশার ধাপগুলো live আপডেট হয়; কার্ডে tap করলে বড় blueprint view খোলে। সব শেষ হলে জমা দেওয়ার উত্তর বলবে।
 - **জিজ্ঞাসা করা:** মাঝপথে সত্যিকারের দরকার হলে (কোন contact/file ঠিক বুঝতে না পারলে) OMNI নিজে ভয়েসে একটা ছোট প্রশ্ন করে থামবে — আপনি বললেই/লিখলেই উত্তর পেয়ে আবার এগিয়ে যাবে। বিপজ্জনক কাজের Guardian অনুমতিতেও মুখে "হ্যাঁ/না" বললেই উত্তর হবে।
 
-### 🔒 Fixed URL — OMNI-AI Cloudflare Tunnel (সবসময় একই লিংক)
-- Settings → Mobile Remote-এ একবার **Fixed URL setup** করলেই OMNI একটা স্থায়ী named tunnel **`omni-ai`** তৈরি করে রাখবে — এর URL প্রতি run-এ একই থাকবে, কখনো random হবে না:
-  - **Auto-create:** Cloudflare API Token + Account ID দিন (dash.cloudflare.com/profile/api-tokens → Custom token → Permissions: **Account → Cloudflare Tunnel → Edit** (+Read), domain দিলে সাথে **Zone → DNS → Edit**; Resources: **Include → Specific account**) → OMNI tunnel বানিয়ে, credentials এই PC-তেই (`pc/.cloudflared/`, gitignored) সেভ করে নেবে। ⚠️ **Account ID ≠ Zone ID** — Zone ID দিলে Cloudflare `403 Authentication error` দেয়; নতুন version-এ OMNI নিজেই কারণটা (token ভুল / Account ID ভুল / permission নেই) পরিষ্কার Bangla-য় বলে দেবে।
-  - **Tunnel Token:** Zero Trust dashboard থেকে tunnel token paste করলেও একইভাবে fixed হয়ে যাবে।
-  - **Custom hostname (optional):** নিজের domain থাকলে `omni.example.com`-এর মতো host দিন — OMNI DNS CNAME নিজেই সেট করে দেবে। Domain না থাকলেও `https://<tunnel-id>.cfargotunnel.com` লিংকটা স্থায়ীভাবেই কাজ করবে।
-- এরপর থেকে OMNI চালু হলেই fixed tunnel **auto-start** হয়। ফোনের browser-এ ওই একই URL-এ গেলে (বিশ্বের যেকোনো জায়গা থেকে, mobile data-তেও) 6-digit code দিয়ে pair করে OMNI-র সাথে **কথা বলা যায়, সে শুনতে পাবে, তার উত্তর শোনা যাবে, chat দেখা যাবে, আর PC control করা যাবে** — সব real-time-এ।
-- Fixed setup না থাকলে আগের মতো Quick Tunnel চলবে, তবে সেটা প্রতি restart-এ বদলায় — UI-তে স্পষ্ট ⚠️ সতর্কতা দেখাবে।
+### 🌐 Outside Link — ফোন থেকে কথা বলা ও PC control (সহজ Quick Tunnel)
+- Settings → Mobile Remote → **🌐 ENABLE OUTSIDE LINK (HTTPS)** চাপলেই Cloudflare Quick Tunnel চালু হয়ে একটা লিংক দেখাবে (আগের মতোই — লিংকটা প্রতি start-এ নতুন হয়, কোনো setup/token লাগে না)।
+- ফোনের browser-এ ওই লিংকটা খুলে **6-digit code** দিয়ে pair করুন — তারপর বিশ্বের যেকোনো জায়গা থেকে, mobile data-তেও:
+  - **আপনি বলবেন, OMNI শুনবে** — START AI চেপে কথা বলুন (phone-এর mic HTTPS লিংকেই কাজ করে); কাজ চলাকালীন বললেও শুনবে (থামো / নতুন কাজ / এটাও করো)।
+  - **OMNI বলবে, আপনি শুনবেন** — উত্তর real-time-এ chat ও voice দুটোতেই ফোনে আসবে; screen-এ টাইপ করলেও OMNI দেখে কাজ করবে।
+  - Browser-এ SpeechRecognition না থাকলেও mic tap করে record → PC-তে transcribe হয়ে command হিসেবে যাবে (server-side STT fallback)।
 
 ### অন্যান্য
 - Android `versionCode 2` — পুরনো অ্যাপের উপর update install হবে, ডাটা হারাবে না।

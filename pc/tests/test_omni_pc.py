@@ -52,7 +52,7 @@ class FakeGemini(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(out)
             return
-        act = SCRIPT.pop(0) if SCRIPT and "system_instruction" in body else {"action": "DONE", "reply": "ok"}
+        act = SCRIPT.pop(0) if SCRIPT and ("system_instruction" in body or "inline_data" in str(body)) else {"action": "DONE", "reply": "ok"}
         if isinstance(act, dict) and "_delay" in act:  # simulate a slow in-flight model call
             time.sleep(float(act.pop("_delay")))
         out = json.dumps({"candidates": [{"content": {"parts": [{"text": json.dumps(act)}]}}]}).encode()
@@ -158,219 +158,69 @@ class TestServer(Base):
         self.assertEqual(self.call("/api/key", {"key": "short"})[0], 400)
 
 
-CF_UUID = "123e4567-e89b-42d3-a456-426614174000"
-CF_ACCOUNT = "abcdef0123456789abcdef0123456789"
-CF_EXISTING = {"v": False}
-CF_FLAGS = {"list_status": 200, "account_status": 200, "create_status": 200}
-CF_SEEN: list = []
+class TestQuickTunnel(Base):
+    """Simple outside link (Sir's rollback): Cloudflare Quick Tunnel, one tap,
+    fresh random link each start — no fixed-tunnel setup, no API tokens."""
 
-
-class FakeCloudflare(BaseHTTPRequestHandler):
-    def log_message(self, *a): pass
-
-    def _reply(self, result):
-        out = json.dumps({"success": True, "result": result}).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(out)))
-        self.end_headers()
-        self.wfile.write(out)
-
-    def _api_error(self, status):
-        out = json.dumps({"success": False, "errors": [{"code": 10000, "message": "Authentication error"}]}).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(out)))
-        self.end_headers()
-        self.wfile.write(out)
-
-    def _handle(self):
-        parsed = urllib.parse.urlparse(self.path)
-        path, qs = parsed.path, urllib.parse.parse_qs(parsed.query)
-        body = {}
-        if self.command == "POST":
-            raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-            body = json.loads(raw or b"{}")
-            CF_SEEN.append((self.command, path, body))
-        import re as _re
-        if self.command == "GET" and _re.fullmatch(r"/accounts/[^/]+", path):
-            if CF_FLAGS["account_status"] != 200:
-                return self._api_error(CF_FLAGS["account_status"])
-            return self._reply({"id": CF_ACCOUNT, "name": "Test Account"})
-        if path.endswith("/cfd_tunnel") and self.command == "GET" and CF_FLAGS["list_status"] != 200:
-            return self._api_error(CF_FLAGS["list_status"])
-        if path.endswith("/cfd_tunnel") and self.command == "POST" and CF_FLAGS["create_status"] != 200:
-            return self._api_error(CF_FLAGS["create_status"])
-        if path.endswith("/cfd_tunnel") and self.command == "GET":
-            self._reply([{"id": CF_UUID, "name": "omni-ai"}] if CF_EXISTING["v"] else [])
-        elif path.endswith("/cfd_tunnel") and self.command == "POST":
-            self.assert_name = body.get("name")
-            self._reply({"id": CF_UUID, "name": "omni-ai", "credentials_file": {
-                "AccountTag": "acc123", "TunnelSecret": body.get("tunnel_secret", ""),
-                "TunnelID": CF_UUID, "PrivateKey": "FAKEPRIVATEKEY"}})
-        elif path == "/zones" and self.command == "GET":
-            self._reply([{"id": "zone123"}])
-        elif path.endswith("/dns_records") and self.command == "GET":
-            self._reply([])
-        elif path.endswith("/dns_records") and self.command == "POST":
-            self._reply({"id": "dns123"})
-        else:
-            self._reply({})
-
-    do_GET = _handle
-    do_POST = _handle
-
-
-class TestFixedTunnel(Base):
-    """Permanent omni-ai named tunnel: same URL every run, never random."""
-
-    def _patched(self):
-        tmp = tempfile.mkdtemp(prefix="omni_cf_")
-        orig = (remotemod.CF_DIR, remotemod.IDENTITY_FILE, remotemod.SECRETS_FILE, remotemod.TUNNEL_CONFIG_FILE)
-        remotemod.CF_DIR = tmp
-        remotemod.IDENTITY_FILE = os.path.join(tmp, "tunnel_identity.json")
-        remotemod.SECRETS_FILE = os.path.join(tmp, "secrets.json")
-        remotemod.TUNNEL_CONFIG_FILE = os.path.join(tmp, "config.yml")
-        saved_env = {k: os.environ.get(k) for k in
-                     ("CF_TUNNEL_TOKEN", "CF_API_TOKEN", "CF_ACCOUNT_ID", "CF_TUNNEL_ID", "OMNI_PUBLIC_HOST", "CF_API_BASE_URL")}
-        for k in saved_env:
-            os.environ.pop(k, None)
-        return tmp, orig, saved_env
-
-    def _restore(self, tmp, orig, saved_env):
-        remotemod.CF_DIR, remotemod.IDENTITY_FILE, remotemod.SECRETS_FILE, remotemod.TUNNEL_CONFIG_FILE = orig
-        for k, v in saved_env.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
-        server.REMOTE.__dict__.pop("_find_cloudflared", None)
-        CF_EXISTING["v"] = False
-        CF_FLAGS.update({"list_status": 200, "account_status": 200, "create_status": 200})
-        CF_SEEN.clear()
-        shutil.rmtree(tmp, ignore_errors=True)
-
-    def test_fixed_tunnel_created_via_api_same_url(self):
-        tmp, orig, saved_env = self._patched()
-        cf = ThreadingHTTPServer(("127.0.0.1", 0), FakeCloudflare)
-        threading.Thread(target=cf.serve_forever, daemon=True).start()
+    def test_tunnel_command_is_simple_quick_even_with_old_cf_env(self):
+        prev = os.environ.get("CF_TUNNEL_TOKEN")
+        os.environ["CF_TUNNEL_TOKEN"] = "old-fixed-token-that-must-be-ignored"
         try:
-            os.environ["CF_API_BASE_URL"] = f"http://127.0.0.1:{cf.server_address[1]}"
-            server.REMOTE._find_cloudflared = lambda: "/bin/true"  # never download in tests
-            CF_SEEN.clear()
-            # Through the real HTTP endpoint Sir uses in Settings.
-            code, r = self.call("/api/remote/tunnel-setup", {
-                "api_token": "CFAKETOKEN", "account_id": CF_ACCOUNT, "hostname": "omni.example.com"})
-            self.assertEqual(code, 200, r)
-            self.assertTrue(r.get("ok"), r)
-            self.assertEqual(r.get("fixed_url"), "https://omni.example.com")
-            self.assertEqual(r.get("active_url"), "https://omni.example.com")  # fixed wins, forever
-            dump = json.dumps(r)
-            self.assertNotIn("CFAKETOKEN", dump)       # secrets never leave the PC API
-            self.assertNotIn("FAKEPRIVATEKEY", dump)
-            # Tunnel created once with the fixed name + credentials saved locally.
-            creates = [b for _, p, b in CF_SEEN if p.endswith("/cfd_tunnel")]
-            self.assertTrue(creates and creates[0].get("name") == "omni-ai")
-            self.assertTrue(os.path.isfile(os.path.join(tmp, f"{CF_UUID}.json")))
-            dns = [b for _, p, b in CF_SEEN if p.endswith("/dns_records") and b]
-            self.assertTrue(any(b.get("content") == f"{CF_UUID}.cfargotunnel.com" for b in dns), CF_SEEN)
-            # Command builder: named tunnel run, ingress -> local server.
-            cmd, kind = server.REMOTE._tunnel_command("cloudflared", 8765)
-            self.assertEqual(kind, "fixed")
-            self.assertEqual(cmd[-2:], ["run", "omni-ai"])
-            with open(remotemod.TUNNEL_CONFIG_FILE, encoding="utf-8") as fh:
-                cfg = fh.read()
-            self.assertIn("hostname: omni.example.com", cfg)
-            self.assertIn("http://127.0.0.1:8765", cfg)
-            # Tunnel already exists remotely but creds lost -> clear Bangla guidance, no crash.
-            CF_EXISTING["v"] = True
-            os.remove(os.path.join(tmp, f"{CF_UUID}.json"))
-            ok, msg = server.REMOTE.setup_fixed_tunnel(api_token="CFAKETOKEN", account_id=CF_ACCOUNT)
-            self.assertFalse(ok)
-            self.assertIn("credentials", msg)
-        finally:
-            cf.shutdown()
-            self._restore(tmp, orig, saved_env)
-
-    def test_fixed_tunnel_from_tunnel_token(self):
-        tmp, orig, saved_env = self._patched()
-        try:
-            def b64u(d):
-                return base64.urlsafe_b64encode(json.dumps(d).encode()).decode().rstrip("=")
-            token = b64u({"alg": "HS256"}) + "." + b64u({"a": "acc123", "t": CF_UUID, "s": "x" * 32}) + ".sig"
-            self.assertEqual(remotemod.RemoteManager.tunnel_id_from_token(token), CF_UUID)
-            ok, msg = server.REMOTE.setup_fixed_tunnel(tunnel_token=token)
-            self.assertTrue(ok, msg)
-            self.assertEqual(server.REMOTE.fixed_url(), f"https://{CF_UUID}.cfargotunnel.com")
-            cmd, kind = server.REMOTE._tunnel_command("cloudflared", 8765)
-            self.assertEqual(kind, "fixed")
-            self.assertIn("--token", cmd)
-            self.assertIn(token, cmd)
-            info = server.REMOTE.info()
-            self.assertNotIn(token, json.dumps(info))
-        finally:
-            self._restore(tmp, orig, saved_env)
-
-    def test_setup_403_diagnoses_token_or_account(self):
-        tmp, orig, saved_env = self._patched()
-        cf = ThreadingHTTPServer(("127.0.0.1", 0), FakeCloudflare)
-        threading.Thread(target=cf.serve_forever, daemon=True).start()
-        try:
-            os.environ["CF_API_BASE_URL"] = f"http://127.0.0.1:{cf.server_address[1]}"
-            CF_FLAGS.update({"list_status": 403, "account_status": 403, "create_status": 403})
-            # Messy paste (spaces in token, full dashboard URL as Account ID) is cleaned,
-            # then the 403 is diagnosed instead of surfacing a bare API error.
-            ok, msg = server.REMOTE.setup_fixed_tunnel(
-                api_token="  TOK EN ", account_id=f"https://dash.cloudflare.com/{CF_ACCOUNT.upper()}/zones")
-            self.assertFalse(ok)
-            self.assertIn("Zone ID", msg)
-            self.assertIn("Account ID", msg)
-            self.assertFalse(server.REMOTE.fixed_configured())  # failed setup must not half-save a tunnel
-        finally:
-            cf.shutdown()
-            self._restore(tmp, orig, saved_env)
-
-    def test_setup_403_permission_missing_when_account_ok(self):
-        tmp, orig, saved_env = self._patched()
-        cf = ThreadingHTTPServer(("127.0.0.1", 0), FakeCloudflare)
-        threading.Thread(target=cf.serve_forever, daemon=True).start()
-        try:
-            os.environ["CF_API_BASE_URL"] = f"http://127.0.0.1:{cf.server_address[1]}"
-            CF_FLAGS.update({"list_status": 403, "account_status": 200, "create_status": 403})
-            ok, msg = server.REMOTE.setup_fixed_tunnel(api_token="GOODTOKEN", account_id=CF_ACCOUNT)
-            self.assertFalse(ok)
-            self.assertIn("Tunnel permission", msg)
-            self.assertIn("Specific account", msg)
-        finally:
-            cf.shutdown()
-            self._restore(tmp, orig, saved_env)
-
-    def test_setup_create_fallback_when_list_denied(self):
-        tmp, orig, saved_env = self._patched()
-        cf = ThreadingHTTPServer(("127.0.0.1", 0), FakeCloudflare)
-        threading.Thread(target=cf.serve_forever, daemon=True).start()
-        try:
-            os.environ["CF_API_BASE_URL"] = f"http://127.0.0.1:{cf.server_address[1]}"
-            CF_FLAGS.update({"list_status": 403, "account_status": 200, "create_status": 200})
-            ok, msg = server.REMOTE.setup_fixed_tunnel(api_token="GOODTOKEN", account_id=CF_ACCOUNT)
-            self.assertTrue(ok, msg)
-            self.assertEqual(server.REMOTE.fixed_url(), f"https://{CF_UUID}.cfargotunnel.com")
-            self.assertTrue(os.path.isfile(os.path.join(tmp, f"{CF_UUID}.json")))
-        finally:
-            cf.shutdown()
-            self._restore(tmp, orig, saved_env)
-
-    def test_quick_fallback_only_when_fixed_not_setup(self):
-        tmp, orig, saved_env = self._patched()
-        try:
-            self.assertEqual(server.REMOTE.fixed_url(), "")
             cmd, kind = server.REMOTE._tunnel_command("cloudflared", 8765)
             self.assertEqual(kind, "quick")
-            self.assertIn("--url", cmd)
-            self.assertIn("http://127.0.0.1:8765", cmd)
+            self.assertEqual(cmd, ["cloudflared", "tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:8765"])
         finally:
-            self._restore(tmp, orig, saved_env)
+            if prev is None:
+                os.environ.pop("CF_TUNNEL_TOKEN", None)
+            else:
+                os.environ["CF_TUNNEL_TOKEN"] = prev
 
+    def test_tunnel_setup_endpoint_removed(self):
+        code, r = self.call("/api/remote/tunnel-setup", {"api_token": "x", "account_id": "y"})
+        self.assertEqual(code, 404, r)
+
+    def test_quick_tunnel_start_stop_with_fake_cloudflared(self):
+        tmp = tempfile.mkdtemp(prefix="omni_tunnel_")
+        try:
+            fake = os.path.join(tmp, "cloudflared_fake")
+            with open(fake, "w", encoding="utf-8") as f:
+                f.write("#!/usr/bin/env python3\n"
+                        "import time\n"
+                        "print('https://test-link.trycloudflare.com', flush=True)\n"
+                        "time.sleep(30)\n")
+            os.chmod(fake, 0o755)
+            server.REMOTE._find_cloudflared = lambda: fake
+            server.REMOTE.start_tunnel_async(None)
+            end = time.time() + 6
+            info = {}
+            while time.time() < end:
+                info = server.REMOTE.info()
+                if info.get("tunnel_status") == "ONLINE":
+                    break
+                time.sleep(0.1)
+            self.assertEqual(info.get("public_url"), "https://test-link.trycloudflare.com", info)
+            self.assertEqual(info.get("active_url"), "https://test-link.trycloudflare.com")
+            self.assertEqual(info.get("tunnel_kind"), "quick")
+        finally:
+            server.REMOTE.stop_tunnel()
+            server.REMOTE.__dict__.pop("_find_cloudflared", None)
+            shutil.rmtree(tmp, ignore_errors=True)
+        self.assertEqual(server.REMOTE.info()["tunnel_status"], "OFF")
+        self.assertEqual(server.REMOTE.info()["public_url"], "")
+
+    def test_stt_endpoint_transcribes_phone_recording(self):
+        # Phone mic fallback: browser records audio -> POST /api/stt -> transcript.
+        SCRIPT[:] = [{"text": "হ্যালো OMNI"}]
+        req = urllib.request.Request(
+            self.base + "/api/stt", data=b"fake-audio-bytes",
+            headers={"X-Omni-Token": server.TOKEN, "Content-Type": "audio/webm"}, method="POST")
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            out = json.loads(resp.read().decode())
+        self.assertTrue(out.get("ok"), out)
+        self.assertEqual(out.get("text"), "হ্যালো OMNI")
+        bodies = [b for b in SEEN if b.get("contents")]
+        parts = bodies[-1]["contents"][0]["parts"]
+        self.assertTrue(any("inline_data" in part for part in parts))
 
 class TestAgent(Base):
     def test_open_app_then_done(self):
