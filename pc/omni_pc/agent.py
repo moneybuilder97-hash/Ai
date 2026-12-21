@@ -243,6 +243,8 @@ class GeminiPC:
                         msg = raw_text[:200]
                     last_err = f"Gemini API error {status}: {msg}"
 
+                    if status == 401:
+                        break  # bad key: retrying other models with the same key cannot help
                     if status == 400 and fast_cfg:
                         break
                     if status == 404:
@@ -347,6 +349,14 @@ def looks_like_plain_question(goal: str) -> bool:
     return text.endswith("?") or any(low.startswith(q) for q in _QUESTION_STARTS)
 
 
+def is_key_error(exc: Exception) -> bool:
+    """True when Gemini rejected the API key itself (401 / API key not valid)."""
+    s = str(exc)
+    low = s.lower()
+    return ("401" in s or "api key not valid" in low or "api_key_invalid" in low
+            or ("invalid" in low and "key" in low))
+
+
 def summarize(act: dict) -> str:
     k = act["action"]
     brief = {kk: v for kk, v in act.items() if kk != "action"}
@@ -405,7 +415,10 @@ class Orchestrator:
 
         audio_id = None
         if self.tts_fn and config.api_key() and not self._cancel.is_set():
-            audio_id = self.tts_fn(spoken_prompt, style="calm, alert, respectful and clear")
+            try:
+                audio_id = self.tts_fn(spoken_prompt, style="calm, alert, respectful and clear")
+            except Exception:
+                audio_id = None
         if self._cancel.is_set():
             return False
 
@@ -452,7 +465,10 @@ class Orchestrator:
             return
 
         def voice() -> None:
-            audio_id = self.tts_fn(reply)
+            try:
+                audio_id = self.tts_fn(reply)
+            except Exception:
+                audio_id = None
             if audio_id and self._latest_msg == msg_id and not self._cancel.is_set():
                 entry["audio_id"] = audio_id
                 STATE.publish("chat_audio", {"id": msg_id, "audio_id": audio_id})
@@ -510,6 +526,9 @@ class Orchestrator:
                 except RuntimeError as e:
                     if str(e) == "NO_KEY":
                         final_reply = "Mubarak Sir, আগে Gemini API key-টি একবার সেট করে নিন।"
+                        STATE.publish("need_key", {})
+                    elif is_key_error(e):
+                        final_reply = "Mubarak Sir, API key-টি সঠিক নয় বা কাজ করছে না (401)। Settings (🔑) খুলে নতুন Gemini API key paste করে ACTIVATE চাপুন — OMNI নিজেই Google দিয়ে যাচাই করে connect করে নেবে।"
                         STATE.publish("need_key", {})
                     else:
                         final_reply = f"দুঃখিত Mubarak Sir, AI-র সাথে যোগাযোগে সমস্যা হচ্ছে: {e}"

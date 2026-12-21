@@ -916,6 +916,47 @@
   if (settingCloseBtn) settingCloseBtn.addEventListener("click", closeSettingModal);
   const openKeyModalBtn = document.getElementById("openKeyModalBtn");
   if (openKeyModalBtn) openKeyModalBtn.addEventListener("click", openSettingModal);
+  const openVoiceModalBtn = document.getElementById("openVoiceModalBtn");
+  if (openVoiceModalBtn) openVoiceModalBtn.addEventListener("click", () => openSoulModal());
+
+  // ---- API KEY ACTIVATE (was missing entirely: the button did nothing!) ----
+  async function saveApiKeyFromUi() {
+    if (!keyInput || !keySave) return;
+    const cleaned = (keyInput.value || "").trim().replace(/^["']|["']$/g, "").replace(/\s+/g, "");
+    if (!cleaned) {
+      if (keyErr) { keyErr.style.color = "var(--bad)"; keyErr.textContent = "আগে নতুন API key paste করুন, তারপর ACTIVATE চাপুন।"; }
+      return;
+    }
+    const oldLabel = keySave.textContent;
+    keySave.disabled = true; keySave.textContent = "CONNECTING…";
+    if (keyErr) keyErr.textContent = "";
+    try {
+      await ensureToken();
+      const res = await fetch("/api/key", { method: "POST", headers: getHeaders(true), body: JSON.stringify({ key: cleaned }) });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok) {
+        keyInput.value = "";
+        if (keyErr) {
+          keyErr.style.color = "var(--ok)";
+          keyErr.textContent = data.validated === false
+            ? "✅ Key সেভ হয়েছে (নেটওয়ার্কের কারণে এখন যাচাই হয়নি)। এখন কথা বলে দেখুন, Mubarak Sir!"
+            : "✅ API key Google দিয়ে যাচাই করে connect হয়েছে! এখন কথা বলুন, Mubarak Sir।";
+        }
+        showToast("API key connect হয়েছে!");
+        await unlockAudioEngine(); JarvisSfx.playUplinkConfirm();
+        setTimeout(() => closeSettingModal(), 1400);
+      } else {
+        if (keyErr) { keyErr.style.color = "var(--bad)"; keyErr.textContent = data.error || "Key connect হয়নি — আবার চেষ্টা করুন।"; }
+        JarvisSfx.playMicSleep();
+      }
+    } catch (_) {
+      if (keyErr) { keyErr.style.color = "var(--bad)"; keyErr.textContent = "সার্ভারের সাথে যোগাযোগ হয়নি — OMNI PC server চলছে কিনা দেখুন।"; }
+    } finally {
+      keySave.disabled = false; keySave.textContent = oldLabel;
+    }
+  }
+  if (keySave) keySave.addEventListener("click", saveApiKeyFromUi);
+  if (keyInput) keyInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); saveApiKeyFromUi(); } });
 
   // Restart & Log Modals
   if (restartBtn) {

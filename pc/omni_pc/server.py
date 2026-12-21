@@ -162,6 +162,43 @@ def _post_json_keepalive(base_url: str, path: str, payload: dict, headers: dict,
     raise RuntimeError("Keep-alive request failed.")
 
 
+def _google_key_check(key: str) -> str:
+    """Ask Google itself whether this key works. Returns ok|invalid|quota|network.
+
+    A wrong/dead key must be caught HERE (at ACTIVATE time) with a clear message,
+    instead of being saved and then failing every later command with a raw 401.
+    """
+    base = config.get("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com").rstrip("/")
+    parsed = urllib.parse.urlparse(base)
+    host = parsed.hostname or "generativelanguage.googleapis.com"
+    scheme = (parsed.scheme or "https").lower()
+    port = parsed.port or (443 if scheme == "https" else 80)
+    prefix = parsed.path.rstrip("/")
+    conn = None
+    try:
+        conn_cls = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
+        conn = conn_cls(host, port, timeout=8)
+        conn.request("GET", prefix + "/v1beta/models", headers={"x-goog-api-key": key,
+                                                                 "Connection": "close"})
+        resp = conn.getresponse()
+        resp.read()
+        if resp.status == 200:
+            return "ok"
+        if resp.status == 429:
+            return "quota"
+        if resp.status in (400, 401, 403):
+            return "invalid"
+        return "network"
+    except (OSError, http.client.HTTPException, ssl.SSLError):
+        return "network"
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
 def _wrap_pcm_as_wav(pcm: bytes, sample_rate: int = 24000, channels: int = 1, bits_per_sample: int = 16) -> bytes:
     if pcm.startswith(b"RIFF") and len(pcm) > 44:
         return pcm
@@ -792,9 +829,15 @@ def make_handler(ctx: Ctx):
             if path == "/api/key":
                 if not self._auth_local_only():
                     return self._json({"error": "desktop only"}, 403)
-                key = str(data.get("key", "")).strip()
-                if len(key) < 20 or " " in key:
-                    return self._json({"ok": False, "error": "Invalid API key format."}, 400)
+                # Forgiving cleanup: copied keys often have quotes/spaces/newlines around them.
+                key = re.sub(r"\s+", "", str(data.get("key", "")).strip().strip('"').strip("'"))
+                if len(key) < 20:
+                    return self._json({"ok": False, "error": "API key-টি খুব ছোট মনে হচ্ছে — পুরো key-টি copy করে paste করুন।"}, 400)
+                # Verify with Google BEFORE saving: a dead/typed-wrong key is rejected right
+                # here with a clear message, and the previously working key (if any) is kept.
+                verdict = _google_key_check(key)
+                if verdict == "invalid":
+                    return self._json({"ok": False, "error": "এই API key-টি Google গ্রহণ করেনি (401: API key not valid)। পুরনো বা বাতিল key হতে পারে — https://aistudio.google.com/apikey থেকে নতুন key বানিয়ে আবার ACTIVATE চাপুন।"}, 400)
                 config.save_key(key)
                 with _COOLDOWN_LOCK:
                     _MODEL_COOLDOWN.clear()
@@ -802,7 +845,8 @@ def make_handler(ctx: Ctx):
                 _LIVE_POOL.prewarm_async()
                 STATE.has_key = True
                 STATE.publish("state", {"has_key": True})
-                return self._json({"ok": True, "token": TOKEN})
+                STATE.log("VOICE", f"API key {'verified with Google' if verdict in ('ok', 'quota') else 'saved (could not verify - network)'}")
+                return self._json({"ok": True, "token": TOKEN, "validated": verdict in ("ok", "quota"), "quota": verdict == "quota"})
 
             if not self._auth_any():
                 return self._json({"error": "unauthorized"}, 401)

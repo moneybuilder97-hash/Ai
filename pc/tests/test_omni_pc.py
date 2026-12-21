@@ -25,9 +25,29 @@ SEEN: list = []
 class FakeGemini(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 
+    def do_GET(self):  # noqa: N802
+        # Models list = the endpoint OMNI uses to verify an API key at ACTIVATE time.
+        key = self.headers.get("x-goog-api-key", "")
+        if str(key).startswith("BADKEY"):
+            out = json.dumps({"error": {"message": "API key not valid. Please pass a valid API key.", "status": "INVALID_ARGUMENT"}}).encode()
+            self.send_response(401)
+        else:
+            out = json.dumps({"models": []}).encode()
+            self.send_response(200)
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
     def do_POST(self):  # noqa: N802
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         SEEN.append(body)
+        if str(self.headers.get("x-goog-api-key", "")).startswith("BADKEY"):
+            out = json.dumps({"error": {"message": "API key not valid. Please pass a valid API key.", "status": "INVALID_ARGUMENT"}}).encode()
+            self.send_response(401)
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+            return
         act = SCRIPT.pop(0) if SCRIPT and "system_instruction" in body else {"action": "DONE", "reply": "ok"}
         out = json.dumps({"candidates": [{"content": {"parts": [{"text": json.dumps(act)}]}}]}).encode()
         self.send_response(200)
@@ -231,6 +251,53 @@ class TestPromptsAndSpeed(Base):
             self.assertEqual(found.get("audio_id"), "ACKID")
         finally:
             STATE.unsubscribe(q)
+
+    def test_api_key_connect_flow(self):
+        original = config.api_key()
+        try:
+            # messy paste (spaces + quotes) must be cleaned, verified with Google, then saved
+            code, r = self.call("/api/key", {"key": '  "GOODKEYTESTKEYTESTKEY12345"  '})
+            self.assertEqual(code, 200, r)
+            self.assertTrue(r.get("ok") and r.get("validated"))
+            self.assertEqual(config.api_key(), "GOODKEYTESTKEYTESTKEY12345")
+        finally:
+            if original:
+                config.save_key(original)
+
+    def test_api_key_rejected_by_google_keeps_old_key(self):
+        original = config.api_key()
+        try:
+            config.save_key("GOODKEYTESTKEYTESTKEY12345")
+            code, r = self.call("/api/key", {"key": "BADKEYTESTKEYTESTKEY12345"})
+            self.assertEqual(code, 400, r)
+            self.assertIn("Google", r.get("error", ""))
+            # the previously working key must survive a rejected new one
+            self.assertEqual(config.api_key(), "GOODKEYTESTKEYTESTKEY12345")
+        finally:
+            if original:
+                config.save_key(original)
+
+    def test_agent_bad_key_asks_for_new_key(self):
+        original = config.api_key()
+        q = STATE.subscribe()
+        try:
+            os.environ["GEMINI_API_KEY"] = "BADKEYTESTKEYTESTKEY12345"
+            self.call("/api/command", {"text": "hello omni"})
+            self.wait_idle()
+            last = [c["text"] for c in STATE.chat][-1]
+            self.assertIn("API key-টি সঠিক নয়", last)
+            events = []
+            end = time.time() + 2
+            while time.time() < end:
+                try:
+                    events.append(json.loads(q.get(timeout=0.3)))
+                except Exception:
+                    break
+            self.assertTrue(any(e.get("event") == "need_key" for e in events))
+        finally:
+            STATE.unsubscribe(q)
+            if original:
+                config.save_key(original)
 
 
 if __name__ == "__main__":

@@ -64,7 +64,10 @@ def _read_env_file(path: str) -> dict:
             for line in f:
                 m = re.match(r"\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$", line)
                 if m and not line.lstrip().startswith("#"):
-                    out[m.group(1)] = m.group(2).strip().strip('"').strip("'")
+                    val = m.group(2).strip().strip('"').strip("'")
+                    if " #" in val:  # inline comment after the value
+                        val = val.split(" #", 1)[0].strip()
+                    out[m.group(1)] = val
     except OSError:
         pass
     return out
@@ -97,6 +100,8 @@ def get(name: str, default: str = "") -> str:
 
 def api_key() -> str:
     key = get("GEMINI_API_KEY")
+    # Defence in depth: pasted keys often carry spaces/quotes/newlines — never send those to Google.
+    key = re.sub(r"\s+", "", key.strip().strip('"').strip("'"))
     return "" if key in ("MY_GEMINI_API_KEY", "YOUR_API_KEY", "your_api_key_here") else key
 
 

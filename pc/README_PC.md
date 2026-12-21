@@ -53,4 +53,5 @@ pc/
 * Windows is the fully supported target. macOS/Linux work for the UI, apps and basic control (needs `xdotool` on Linux).
 * Brightness works on laptops (built-in display); desktop monitors need their own buttons.
 * `OMNI_DRY_RUN=1` logs actions instead of performing them (safe demo / testing).
+* **401 "API key not valid"?** Your saved key is dead/revoked (keys shared publicly get auto-blocked by Google). Open **Settings (🔑)**, paste a fresh key from https://aistudio.google.com/apikey and press **ACTIVATE** — OMNI verifies the key with Google first and only saves it if Google accepts it. Talking still works offline-style (speech detection), but replies need a valid key.
 * The Android app in `app/` is unchanged.
