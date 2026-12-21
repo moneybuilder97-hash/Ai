@@ -461,6 +461,25 @@ class TestPromptsAndSpeed(Base):
         prompts = [b["contents"][0]["parts"][0].get("text", "") for b in SEEN if b.get("contents")]
         self.assertTrue(any("ANSWER: রহিম" in p for p in prompts), "Sir's answer never reached the loop")
 
+    def test_stop_ai_is_synchronous_and_exception_proof(self):
+        # Sir's rule: START AI -> STOP AI click turns EVERYTHING off instantly,
+        # every time. The stop branch must therefore run before any await and
+        # must abort the mic + update the button before any SFX can throw.
+        import pathlib
+        app_js = (pathlib.Path(__file__).resolve().parent.parent
+                  / "omni_pc" / "web" / "app.js").read_text(encoding="utf-8")
+        toggle = app_js[app_js.index("async function toggleContinuousVoice()"):]
+        toggle = toggle[:toggle.index("if (mic) mic.addEventListener")]
+        stop_branch = toggle[toggle.index("if (continuousMicMode) {"):]
+        stop_branch = stop_branch[:stop_branch.index("\n    // START path")]
+        self.assertNotIn("await", stop_branch)                      # nothing awaited before stop
+        self.assertIn("continuousMicMode = false", stop_branch)     # state off first
+        self.assertLess(stop_branch.index("recognition.abort()"),   # mic killed...
+                        stop_branch.index("updateMicUi()"))         # ...then button flips...
+        self.assertLess(stop_branch.index("updateMicUi()"),
+                        stop_branch.index("playMicSleep"))          # ...SFX only afterwards
+        self.assertIn('if (!continuousMicMode) return', app_js)     # late recognition results discarded
+
     def test_agent_bad_key_asks_for_new_key(self):
         original = config.api_key()
         q = STATE.subscribe()

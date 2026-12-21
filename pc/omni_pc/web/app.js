@@ -1655,7 +1655,8 @@
   });
 
   stopBtn.addEventListener("click", async () => {
-    stopSpeaking(); JarvisSfx.playMicSleep();
+    try { stopSpeaking(); } catch (_) {}
+    try { JarvisSfx.playMicSleep(); } catch (_) {}
     try { await fetch("/api/stop", { method: "POST", headers: getHeaders(true) }); } catch (_) {}
   });
 
@@ -1665,6 +1666,7 @@
   const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
   function commitSpeech() {
     clearTimeout(speechTimer);
+    if (!continuousMicMode) { speechText = ""; sessionFinalText = ""; return; }
     if (suppressNextCommit) {
       // Intentional stop/pause: drop whatever was half-heard, never send it.
       suppressNextCommit = false;
@@ -1681,6 +1683,7 @@
 
     recognition.onstart = () => { isListening = true; speechText = ""; sessionFinalText = ""; updateMicUi(); pill.className = "pill LISTENING"; pillText.textContent = "Listening..."; updateVisualStatus("LISTENING", "Listening"); };
     recognition.onresult = (e) => {
+      if (!continuousMicMode) return; // STOP AI pressed: late results are dead to us
       let interimText = "";
       let sawFinal = false;
       for (let i = e.resultIndex; i < e.results.length; i++) {
@@ -1773,25 +1776,37 @@
   }
 
   async function toggleContinuousVoice() {
-    await unlockAudioEngine();
+    // STOP path FIRST and fully synchronous: not a single `await` (audio unlock,
+    // network, SFX) may delay it — Sir pressed STOP, everything dies NOW.
+    // (Previously an awaited unlock / a throwing SFX could strand the button
+    // on "STOP AI" with the mic still listening.)
     if (!recognition) { await toggleFallbackRecord(); return; }
     if (continuousMicMode) {
-      // STOP AI: stop instantly and reliably — cancel any pending commit first,
-      // discard half-heard text, stop the voice, and stop any running task.
       continuousMicMode = false;
-      clearMicRestart(); clearTimeout(speechTimer);
+      clearMicRestart();
+      clearTimeout(speechTimer);
       speechText = ""; sessionFinalText = ""; suppressNextCommit = true;
-      stopBargeInMonitor(); stopSpeaking(); JarvisSfx.playMicSleep();
-      if (isListening) { try { recognition.abort(); } catch (_) {} isListening = false; }
-      if (isBusy) { fetch("/api/stop", { method: "POST", headers: getHeaders(true) }).catch(() => {}); }
-      updateMicUi(); pill.className = "pill WAKE"; pillText.textContent = "Standby"; updateVisualStatus("WAKE", "Standby");
+      try { stopBargeInMonitor(); } catch (_) {}
+      try { stopSpeaking(); } catch (_) {}
+      try { recognition.abort(); } catch (_) {}
+      isListening = false;
+      updateMicUi();
+      pill.className = "pill WAKE"; pillText.textContent = "Standby";
+      updateVisualStatus("WAKE", "Standby");
       showToast("STOP AI — সব বন্ধ।");
-    } else {
-      continuousMicMode = true; suppressNextCommit = false; stopSpeaking(); JarvisSfx.playMicWake(); updateMicUi(); startBargeInMonitor();
-      pill.className = "pill LISTENING"; pillText.textContent = "Listening...";
-      if (!isBusy) startListeningOnce();
-      showToast("START AI — শুনছি, বলুন Mubarak Sir!");
+      try { JarvisSfx.playMicSleep(); } catch (_) {}
+      if (isBusy) { fetch("/api/stop", { method: "POST", headers: getHeaders(true) }).catch(() => {}); }
+      return;
     }
+    // START path (the only one allowed to await the audio unlock).
+    try { await unlockAudioEngine(); } catch (_) {}
+    continuousMicMode = true; suppressNextCommit = false;
+    try { stopSpeaking(); } catch (_) {}
+    try { JarvisSfx.playMicWake(); } catch (_) {}
+    updateMicUi(); startBargeInMonitor();
+    pill.className = "pill LISTENING"; pillText.textContent = "Listening...";
+    if (!isBusy) startListeningOnce();
+    showToast("START AI — শুনছি, বলুন Mubarak Sir!");
   }
 
   if (mic) mic.addEventListener("click", toggleContinuousVoice);
