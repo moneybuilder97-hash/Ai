@@ -261,8 +261,8 @@
     return false;
   }
 
-  document.addEventListener("pointerdown", () => { unlockAudioEngine(); }, { once: true });
-  document.addEventListener("keydown", () => { unlockAudioEngine(); }, { once: true });
+  document.addEventListener("pointerdown", () => { unlockAudioEngine(); });
+  document.addEventListener("keydown", () => { unlockAudioEngine(); });
   if (audioUnlockBanner) {
     audioUnlockBanner.addEventListener("click", async () => {
       await unlockAudioEngine();
@@ -1448,7 +1448,7 @@
   }
 
   // Fast human playback: a media element routed through WebAudio at
-  // playbackRate 1.18 with preservesPitch — quicker speech, no chipmunk
+  // playbackRate 1.25 with preservesPitch — quicker speech, no chipmunk
   // pitch shift, no decode stalls mid-sentence; lip-sync still taps it.
   function playSpeechBytes(arrBuf, onEnded) {
     const blobUrl = URL.createObjectURL(new Blob([arrBuf], { type: "audio/wav" }));
@@ -1456,7 +1456,7 @@
     const a = new Audio(blobUrl);
     activeHtmlAudio = a;
     a.volume = 1.0;
-    try { a.playbackRate = 1.18; a.preservesPitch = true; } catch (_) {}
+    try { a.playbackRate = 1.25; a.preservesPitch = true; } catch (_) {}
     a.onended = onEnded;
     a.onerror = onEnded;
     const ctx = getOrCreateAudioCtx(false);
@@ -1739,18 +1739,6 @@
   updateHudClock();
   setInterval(updateHudClock, 1000);
 
-  const ACK_LINES = [
-    "Mubarak Sir, শুনেছি — এখনই দেখছি।",
-    "জি Sir, কাজ শুরু করে দিলাম।",
-    "শুনেছি Mubarak Sir, এখনই কাজ শুরু করছি…",
-    "ঠিক আছে Sir, লেগে পড়লাম।",
-  ];
-  let ackLineIdx = 0;
-  function pickAckLine() {
-    const line = ACK_LINES[ackLineIdx % ACK_LINES.length];
-    ackLineIdx += 1;
-    return line;
-  }
 
   composer.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -1764,12 +1752,12 @@
     // answer) — never reject them as "busy". The server classifies instantly.
     const wasBusy = isBusy;
     if (wasBusy) {
-      pill.className = "pill THINKING"; pillText.textContent = "শুনেছি Sir — কাজ থামানো/যোগ করা হচ্ছে…";
-      transcriptOmni.textContent = pickAckLine();
+      pill.className = "pill THINKING"; pillText.textContent = "শুনেছি Sir…";
+      transcriptOmni.textContent = "শুনেছি Sir।";
     } else {
       // Instant acknowledgement on screen — no waiting for the server round-trip.
-      pill.className = "pill THINKING"; pillText.textContent = "শুনেছি — কাজ শুরু করছি…";
-      transcriptOmni.textContent = pickAckLine();
+      pill.className = "pill THINKING"; pillText.textContent = "শুনেছি Sir…";
+      transcriptOmni.textContent = "শুনেছি Sir।";
       isBusy = true; pauseListeningForSystem();
     }
 
@@ -2500,18 +2488,19 @@
     const clean = cleanTextForSpeech(text);
     if (!clean || isVoiceMuted) return;
     pendingStartupSpeechText = clean;
+    // Try to start sound right away (the desktop app window allows autoplay);
+    // unlockAudioEngine flushes the pending brief speech the moment the
+    // context is running — on load, on first tap, or when Sir goes idle.
+    unlockAudioEngine();
     const c = getOrCreateAudioCtx(false);
     if (!c) return;
     if (c.state === "running") {
-      pendingStartupSpeechText = "";
-      speakStartupText(clean);
-    } else if (c.state === "suspended") {
-      c.resume().then(() => {
-        if (c.state === "running" && pendingStartupSpeechText === clean) {
-          pendingStartupSpeechText = "";
-          speakStartupText(clean);
-        }
-      }).catch(() => {});
+      if (pendingStartupSpeechText === clean && !isBusy && !isSpeakingAudio) {
+        pendingStartupSpeechText = "";
+        speakStartupText(clean);
+      }
+    } else if (audioUnlockBanner) {
+      audioUnlockBanner.hidden = false;  // first tap/click unlocks the sound
     }
   }
 
@@ -2714,7 +2703,7 @@
           // While busy the mic STAYS on (unless OMNI is speaking) so Sir can
           // steer mid-task by voice; when idle, resume listening as before.
           if (isBusy) { if (!isSpeakingAudio && continuousMicMode) scheduleMicRestart(250); }
-          else { if (floatLive && !lastLiveText) floatLive.textContent = "Standby"; if (!isSpeakingAudio) scheduleMicRestart(220); }
+          else { if (pendingStartupSpeechText) unlockAudioEngine(); if (floatLive && !lastLiveText) floatLive.textContent = "Standby"; if (!isSpeakingAudio) scheduleMicRestart(220); }
         } else if (ev === "chat_audio") {
           pendingVoice.delete(d.id);
           if (d.audio_id) {

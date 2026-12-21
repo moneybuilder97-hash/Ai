@@ -15,6 +15,7 @@ import re
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as Etree
+from concurrent.futures import ThreadPoolExecutor
 
 DEFAULT_FEEDS = [
     {"source": "বিবিসি বাংলা", "url": "https://feeds.bbci.co.uk/bangla/rss.xml"},
@@ -152,17 +153,28 @@ def fetch_top_news(limit: int = 5, feeds=None, seen_path=None, fetcher=None) -> 
     limit = max(1, int(limit or 5))
     feeds = list(feeds) if feeds else list(DEFAULT_FEEDS)
     old_keys, seen = _load_seen(seen_path)
-    grouped: list[list[dict]] = []
-    local_seen: set[str] = set()
-    for feed in feeds:
+    # Fetch all feeds in PARALLEL: headlines must be on screen the moment
+    # the app opens, not after three sequential 6s network waits. Results
+    # are collected in feed order, so interleave/dedupe stay deterministic.
+    def _fetch_feed(feed):
         url = str(feed.get("url", "")).strip()
         source = str(feed.get("source", "")).strip()
         if not url:
-            continue
+            return None
         try:
             xml_text = fetcher(url) if fetcher else _fetch_url(url)
         except Exception:
-            continue  # one dead feed must never stop the others
+            return None  # one dead feed must never stop the others
+        return (source, xml_text)
+
+    grouped: list[list[dict]] = []
+    local_seen: set[str] = set()
+    with ThreadPoolExecutor(max_workers=max(1, len(feeds))) as _ex:
+        fetched = list(_ex.map(_fetch_feed, feeds))
+    for entry in fetched:
+        if not entry:
+            continue
+        source, xml_text = entry
         fresh: list[dict] = []
         for item in parse_feed(xml_text, source):
             key = news_key(item)

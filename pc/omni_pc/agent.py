@@ -943,29 +943,6 @@ class Orchestrator:
 
         threading.Thread(target=voice, daemon=True).start()
 
-    def _ack_start(self) -> None:
-        """Speak a tiny instant acknowledgement while the first step already runs,
-        so Mubarak Sir hears 'হ্যাঁ, এখনই করছি' straight away instead of silence."""
-        if not (self.tts_fn and config.api_key() and not self._cancel.is_set()):
-            return
-
-        _acks = ["হ্যাঁ Mubarak Sir, এখনই করছি।", "জি Sir, শুরু করে দিলাম।", "ঠিক আছে Sir, এখনই দেখছি।", "হয়ে যাবে Sir, কাজে লেগে পড়লাম।"]
-        try:
-            _ack_text = _acks[len(task_memory.MEMORY.recent_spoken(24)) % len(_acks)]
-            task_memory.MEMORY.record_spoken(_ack_text)
-        except Exception:
-            _ack_text = _acks[int(time.time()) % len(_acks)]
-
-        def voice() -> None:
-            try:
-                audio_id = self.tts_fn(_ack_text)
-            except Exception:
-                audio_id = None
-            if audio_id and not self._cancel.is_set():
-                STATE.publish("chat_audio", {"id": f"ack-{uuid.uuid4().hex[:8]}", "audio_id": audio_id})
-
-        threading.Thread(target=voice, daemon=True).start()
-
     def _run_one(self, goal: str, mode: str) -> str:
         """Execute ONE goal (which may be replaced/stopped/steered mid-task).
         Returns the final reply text ("" when Sir replaced this goal)."""
@@ -982,7 +959,6 @@ class Orchestrator:
         except Exception:
             pass
         STATE.log("GOAL", f"[{mode}] {goal}")
-        self._ack_start()
         # Blueprint phase (AGENT mode): Planner Agent makes the real plan
         # (one small text-only call; instant fallback template on any failure),
         # then Task Divider assigns each step to a Worker Agent — all BEFORE

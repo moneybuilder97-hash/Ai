@@ -865,7 +865,7 @@ class TestPhase8BrainVoiceResearch(Base):
         self.assertRegex(html, r"/app\.js\?v=\d+_\d+")
         js = self._read("app.js")
         for marker in ("/api/persona", "syncAvatarToPersona", "syncAvatarToVoiceGender",
-                       "personaGenderForVoice", "pickAckLine", "persona_gender"):
+                       "personaGenderForVoice", "persona_gender"):
             self.assertIn(marker, js)
 
 
@@ -1077,7 +1077,7 @@ class TestSpeechSpeedBlueprint(Base):
 
     def test_diagram_and_fast_playback_static(self):
         js = self._read("app.js")
-        for marker in ("playSpeechBytes", "playbackRate = 1.18", "preservesPitch",
+        for marker in ("playSpeechBytes", "playbackRate = 1.25", "preservesPitch",
                        "drawBpDiagram", "bp-diagram-card", "bp-goal-card",
                        "blueprintGoal.hidden = true", "__bpAutoOpenedFor"):
             self.assertIn(marker, js)
@@ -1086,6 +1086,95 @@ class TestSpeechSpeedBlueprint(Base):
             self.assertIn(marker, css)
         html = self._read("index.html")
         self.assertRegex(html, r"/app\.js\?v=\d+_\d+")
+
+
+class TestStartupFastBangla(Base):
+    """Startup follow-up: headlines appear the moment RSS lands (parallel
+    fetch + early publish), Bangla titles reliably come back from Gemini
+    (token room + retry), and the brief speech can start on app open."""
+
+    def test_bangla_brief_retries_with_token_room(self):
+        bodies: list = []
+
+        class _Resp:
+            status = 500
+            def read(self):
+                return b"err"
+
+        class _OkResp:
+            status = 200
+            def read(self):
+                payload = {"candidates": [{"content": {"parts": [
+                    {"text": json.dumps({"speech_text": "আজকের খবর বলছি Sir।",
+                                         "titles_bn": ["বাংলা শিরোনাম"]}, ensure_ascii=False)}]}}]}
+                return json.dumps(payload).encode("utf-8")
+
+        class _Conn:
+            def __init__(self, host, port, timeout=0):
+                pass
+            def request(self, method, path, body=None, headers=None):
+                bodies.append(json.loads(body))
+            def getresponse(self):
+                return _Resp() if len(bodies) == 1 else _OkResp()
+            def close(self):
+                pass
+
+        with mock.patch.object(server.config, "api_key", return_value="KEY"), \
+                mock.patch.object(server.http.client, "HTTPSConnection", _Conn), \
+                mock.patch.object(server.http.client, "HTTPConnection", _Conn):  # tests use an http fake base URL
+            out = server._bangla_news_brief(
+                [{"title": "English title", "source": "BBC", "summary": "s"}])
+        self.assertEqual(len(bodies), 2)  # retried after the 500
+        gen = bodies[0]["generationConfig"]
+        self.assertGreaterEqual(gen["maxOutputTokens"], 2000)  # no truncated JSON
+        self.assertNotIn("responseMimeType", gen)
+        self.assertEqual(out["titles_bn"], ["বাংলা শিরোনাম"])
+        self.assertIn("খবর", out["speech_text"])
+
+    def test_build_brief_publishes_headlines_early(self):
+        fast: list = []
+        items = [{"title": "Markets rally today", "source": "বিবিসি বাংলা",
+                  "link": "http://x/1", "published": "", "summary": "stocks up"}]
+        with mock.patch.object(server.news, "fetch_top_news", return_value=list(items)), \
+                mock.patch.object(server, "_bangla_news_brief",
+                                  return_value={"speech_text": "বাজারে উত্থান হয়েছে।",
+                                                "titles_bn": ["বাজারে উত্থান"]}), \
+                mock.patch.object(server.config, "startup_settings",
+                                  return_value={"brief": True, "news": True}), \
+                mock.patch.object(server, "_startup_reminder", return_value=""), \
+                mock.patch.object(server, "_startup_visit_line", return_value=""):
+            final = server.build_startup_brief(include_news=True, complete=True,
+                                               on_items=fast.append)
+        self.assertEqual(len(fast), 1)  # headlines went out before Gemini answered
+        self.assertFalse(fast[0]["complete"])
+        self.assertEqual(fast[0]["news"][0]["title"], "Markets rally today")
+        self.assertEqual(final["news"][0].get("title_bn"), "বাজারে উত্থান")
+        self.assertTrue(final["complete"])
+        self.assertIn("উত্থান", final["speech_text"])
+
+    def test_news_fetch_is_parallel(self):
+        def fake(url):
+            time.sleep(0.5)  # every feed slow: sequential would take >= 1.0s
+            n = "1" if url.endswith("1") else "2"
+            return (f"<rss><channel>"
+                    f"<item><title>খবর {n} ক</title><link>http://x/{n}a</link></item>"
+                    f"<item><title>খবর {n} খ</title><link>http://x/{n}b</link></item>"
+                    f"</channel></rss>")
+
+        t0 = time.time()
+        out = news.fetch_top_news(
+            4, feeds=[{"source": "a", "url": "http://f/1"}, {"source": "b", "url": "http://f/2"}],
+            seen_path=False, fetcher=fake)
+        self.assertLess(time.time() - t0, 0.85)
+        self.assertEqual([i["title"] for i in out],
+                         ["খবর 1 ক", "খবর 2 ক", "খবর 1 খ", "খবর 2 খ"])  # interleaved, feed order kept
+
+    def test_startup_speech_flush_static(self):
+        import pathlib as _pl
+        js = (_pl.Path(__file__).resolve().parent.parent / "omni_pc" / "web" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("unlockAudioEngine();", js)  # queueStartupSpeech tries sound immediately
+        self.assertIn("pendingStartupSpeechText) unlockAudioEngine()", js)  # flushed when idle again
+        self.assertIn("audioUnlockBanner.hidden = false", js)  # tap hint while waiting
 
 
 class TestPromptsAndSpeed(Base):
@@ -1112,26 +1201,20 @@ class TestPromptsAndSpeed(Base):
         self.assertFalse(agent.looks_like_plain_question("open youtube and search lo-fi"))
         self.assertFalse(agent.looks_like_plain_question("আমার স্ক্রিনে কী দেখা যাচ্ছে?"))
 
-    def test_ack_start_publishes_immediately(self):
+    def test_no_canned_ack_speech(self):
+        # Sir's rule: no hard-coded filler words in the code. Asking
+        # "কেমন আছো?" must get the real answer spoken — never a canned
+        # "এখনই করছি" claim — and no canned ack round-trip may delay speech.
+        import pathlib as _pl
+        base = _pl.Path(__file__).resolve().parent.parent / "omni_pc"
+        agent_src = (base / "agent.py").read_text(encoding="utf-8")
+        self.assertNotIn("_ack_start", agent_src)
+        self.assertNotIn("এখনই করছি", agent_src)
+        js = (base / "web" / "app.js").read_text(encoding="utf-8")
+        self.assertNotIn("ACK_LINES", js)
+        self.assertNotIn("pickAckLine", js)
         orch = Orchestrator(self.ctx.controller)
-        orch.tts_fn = lambda text, style=None: "ACKID"
-        orch._cancel.clear()
-        q = STATE.subscribe()
-        try:
-            orch._ack_start()
-            end = time.time() + 3
-            found = None
-            while time.time() < end and found is None:
-                try:
-                    payload = json.loads(q.get(timeout=0.5))
-                except Exception:
-                    continue
-                if payload.get("event") == "chat_audio":
-                    found = payload["data"]
-            self.assertIsNotNone(found, "ack audio was not published")
-            self.assertEqual(found.get("audio_id"), "ACKID")
-        finally:
-            STATE.unsubscribe(q)
+        self.assertFalse(hasattr(orch, "_ack_start"))
 
     def test_api_key_connect_flow(self):
         original = config.api_key()

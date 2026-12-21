@@ -758,41 +758,46 @@ def _bangla_news_brief(items: list[dict]) -> dict | None:
               "speech_text হবে পরিষ্কার বাংলায় মুখে বলার মতো সংক্ষিপ্ত সারাংশ — সবচেয়ে গুরুত্বপূর্ণ ২-৩টা খবর মোট ৩-৪ বাক্যে source-এর নামসহ বলবে (প্রায় ২৫-৩৫ সেকেন্ডে বলা যায় এমন), বাকি খবরগুলো মুখে বলবে না (সেগুলো screen-এর headline-এ যাবে); সরাসরি খবর দিয়েই শুরু করবে, সালাম বা ভূমিকা নয়। "
               "titles_bn হবে প্রতিটা শিরোনামের স্বাভাবিক বাংলা অনুবাদ, একই ক্রমে।\n" + "\n".join(listing_lines))
     base = config.get("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com").rstrip("/")
+    # Bangla is token-heavy: the old 900-token budget truncated the JSON, so
+    # the rewrite silently failed and English titles stayed on screen. Give
+    # it room, drop the JSON-mime restriction some models reject, retry once.
     payload = {"contents": [{"role": "user", "parts": [{"text": prompt}]}],
-               "generationConfig": {"temperature": 0.3, "maxOutputTokens": 900, "responseMimeType": "application/json"}}
-    conn = None
-    try:
-        parts = urllib.parse.urlsplit(base)
-        conn_cls = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
-        conn = conn_cls(parts.hostname, parts.port or (443 if parts.scheme == "https" else 80), timeout=20)
-        path = (parts.path or "").rstrip("/") + "/v1beta/models/" + config.model_name() + ":generateContent"
-        conn.request("POST", path, body=json.dumps(payload).encode("utf-8"),
-                     headers={"Content-Type": "application/json", "x-goog-api-key": key})
-        resp = conn.getresponse()
-        raw = resp.read().decode("utf-8", "ignore")
-        if resp.status != 200:
-            return None
-        data = json.loads(raw)
-        text_out = "".join(part.get("text", "") for part in data["candidates"][0]["content"]["parts"] if not part.get("thought")).strip()
-        text_out = text_out.replace("```json", " ").replace("```", " ").strip()
-        start, end = text_out.find("{"), text_out.rfind("}")
-        if start == -1 or end <= start:
-            return None
-        obj = json.loads(text_out[start:end + 1])
-        speech = str(obj.get("speech_text") or "").strip()
-        titles = [str(x).strip() for x in (obj.get("titles_bn") or []) if str(x).strip()]
-        return {"speech_text": speech, "titles_bn": titles} if speech else None
-    except Exception:
-        return None
-    finally:
+               "generationConfig": {"temperature": 0.3, "maxOutputTokens": 2500}}
+    for _attempt in range(2):
+        conn = None
         try:
-            if conn is not None:
-                conn.close()
+            parts = urllib.parse.urlsplit(base)
+            conn_cls = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
+            conn = conn_cls(parts.hostname, parts.port or (443 if parts.scheme == "https" else 80), timeout=20)
+            path = (parts.path or "").rstrip("/") + "/v1beta/models/" + config.model_name() + ":generateContent"
+            conn.request("POST", path, body=json.dumps(payload).encode("utf-8"),
+                         headers={"Content-Type": "application/json", "x-goog-api-key": key})
+            resp = conn.getresponse()
+            raw = resp.read().decode("utf-8", "ignore")
+            if resp.status != 200:
+                continue
+            data = json.loads(raw)
+            text_out = "".join(part.get("text", "") for part in data["candidates"][0]["content"]["parts"] if not part.get("thought")).strip()
+            text_out = text_out.replace("```json", " ").replace("```", " ").strip()
+            start, end = text_out.find("{"), text_out.rfind("}")
+            if start == -1 or end <= start:
+                continue
+            obj = json.loads(text_out[start:end + 1])
+            speech = str(obj.get("speech_text") or "").strip()
+            titles = [str(x).strip() for x in (obj.get("titles_bn") or []) if str(x).strip()]
+            if speech:
+                return {"speech_text": speech, "titles_bn": titles}
         except Exception:
             pass
+        finally:
+            try:
+                if conn is not None:
+                    conn.close()
+            except Exception:
+                pass
+    return None
 
-
-def build_startup_brief(include_news: bool = True, complete: bool = True) -> dict:
+def build_startup_brief(include_news: bool = True, complete: bool = True, on_items=None) -> dict:
     """Reminder-only when include_news is False (fast path for /api/state);
     the background refresh rebuilds it complete with real fetched headlines."""
     settings = config.startup_settings()
@@ -824,6 +829,17 @@ def build_startup_brief(include_news: bool = True, complete: bool = True) -> dic
                     "published": str(it.get("published", "") or "")[:60],
                     "summary": str(it.get("summary", "") or "")[:180],
                 })
+    if on_items is not None and items:
+        # Sir wants headlines the moment the app opens: publish what RSS
+        # already returned NOW; Bangla titles + speech follow in the final
+        # payload built below.
+        try:
+            on_items({"id": "briefing", "enabled": True, "complete": False,
+                      "reminder": reminder, "visit_line": visit_line, "speech_text": "",
+                      "news": [dict(_it) for _it in items], "settings": settings,
+                      "generated_at": generated_at})
+        except Exception:
+            pass
     _hour = time.localtime().tm_hour
     _greet = ("শুভ সকাল Sir, Omni হাজির।" if 5 <= _hour < 12 else
               "শুভ দুপুর Sir, Omni হাজির।" if 12 <= _hour < 17 else
@@ -886,8 +902,13 @@ def get_startup_brief() -> dict:
 
 def _refresh_startup_brief() -> dict:
     global _STARTUP_CACHE, _STARTUP_THREAD
+    def _publish_fast(fast_payload: dict) -> None:
+        try:
+            STATE.set_startup_brief(_startup_copy(fast_payload))
+        except Exception:
+            pass
     try:
-        payload = build_startup_brief(include_news=True, complete=True)
+        payload = build_startup_brief(include_news=True, complete=True, on_items=_publish_fast)
     except Exception:
         payload = {"id": "empty", "enabled": True, "complete": True, "reminder": "",
                    "visit_line": "", "speech_text": "মুবারক Sir, Omni হাজির।", "news": [],
