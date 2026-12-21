@@ -1089,12 +1089,13 @@ class TestSpeechSpeedBlueprint(Base):
         js = self._read("app.js")
         for marker in ("playSpeechBytes", "playbackRate = 1.25", "preservesPitch",
                        "drawBpDiagram", "bp2-input", "bp2-orch", "bp2-final", "bp2-wrap",
-                       "flashBlueprintPanel", "USER TASK INPUT", "FINAL OUTPUT"):
+                       "flashBlueprintPanel", "USER TASK INPUT", "FINAL OUTPUT",
+                       "speechQueue", "enqueueSpeech", "Task Delegation", "loopback"):
             self.assertIn(marker, js)
         self.assertNotIn("__bpAutoOpenedFor", js)  # no floating window auto-open any more
         self.assertNotIn("blueprintOverlay", js)
         css = self._read("style.css")
-        for marker in ("#blueprintPanel", ".bp2-card", ".bp2-wrap", ".bp2-pill"):
+        for marker in ("#blueprintPanel", ".bp2-card", ".bp2-wrap", ".bp2-pill", ".bp2-wire-label"):
             self.assertIn(marker, css)
         html = self._read("index.html")
         self.assertRegex(html, r"/app\.js\?v=\d+_\d+")
@@ -1192,6 +1193,90 @@ class TestStartupFastBangla(Base):
         self.assertIn("unlockAudioEngine();", js)  # queueStartupSpeech tries sound immediately
         self.assertIn("pendingStartupSpeechText) unlockAudioEngine()", js)  # flushed when idle again
         self.assertIn("audioUnlockBanner.hidden = false", js)  # tap hint while waiting
+
+
+class TestStepAnnounce(Base):
+    """Real-time voice (Sir: ধাপ শেষ হলেই মুখে বলবে, সমস্যা হলেও বলবে):
+    step announcements are brain-phrased and spoken one-by-one through the
+    announcer queue; Assistant mode keeps only the direct answer."""
+
+    def _wait_spoken(self, seen, n, timeout=6):
+        end = time.time() + timeout
+        while time.time() < end and len(seen) < n:
+            time.sleep(0.05)
+        return seen
+
+    def test_officer_names_convey_expertise(self):
+        names = {a["name"] for a in agents.AGENTS}
+        for expected in ("Browser Officer", "File Officer", "Code Officer",
+                         "App Officer", "Voice Officer"):
+            self.assertIn(expected, names)
+
+    def test_plan_and_each_step_spoken_in_agent_mode(self):
+        stub = _StubClient([
+            {"action": "WAIT", "seconds": 0},
+            {"action": "WAIT", "seconds": 0},
+            {"action": "DONE", "reply": "সব শেষ Sir।"},
+        ])
+        stub.plan_goal = lambda goal, apps_summary="": [
+            {"task": "একটু অপেক্ষা করো", "action": "WAIT"},
+            {"task": "আবার অপেক্ষা করো", "action": "WAIT"},
+        ]
+        stub.say_line = lambda prompt: "ধাপ শেষ Sir।"
+        orch = Orchestrator(self.ctx.controller, client=stub)
+        seen: list = []
+        orch.tts_fn = lambda text, style=None: (seen.append(text), "AUD")[1]
+        mem = task_memory.TaskMemory(os.path.join(tempfile.mkdtemp(), "mem.json"))
+        with mock.patch.object(agent.task_memory, "MEMORY", mem):
+            reply = orch._run_one("অপেক্ষা করো দুবার", "AGENT")
+        self.assertEqual(reply, "সব শেষ Sir।")
+        self._wait_spoken(seen, 4)
+        # plan-ready line + one announcement per finished step + final reply
+        self.assertEqual(seen.count("ধাপ শেষ Sir।"), 3)
+        self.assertEqual(seen[-1], "সব শেষ Sir।")
+
+    def test_checker_problem_spoken_immediately(self):
+        missing = os.path.join(tempfile.mkdtemp(), "nope-announce.txt")
+        stub = _StubClient([{"action": "FILE_READ", "path": missing}] * 3)
+        stub.plan_goal = lambda goal, apps_summary="": [
+            {"task": "ফাইল পড়ো", "action": "FILE_READ"}]
+        stub.say_line = lambda prompt: "সমস্যা হয়েছে Sir, ঠিক করে আবার চেষ্টা করছি।"
+        orch = Orchestrator(self.ctx.controller, client=stub)
+        orch._ask_question = lambda q: "না"
+        seen: list = []
+        orch.tts_fn = lambda text, style=None: (seen.append(text), "AUD")[1]
+        orch._run_one("ফাইলটা পড়ো", "AGENT")
+        self._wait_spoken(seen, 2)
+        self.assertTrue(any("সমস্যা" in s for s in seen), seen)
+
+    def test_assistant_mode_speaks_only_the_answer(self):
+        stub = _StubClient([{"action": "DONE", "reply": "সরাসরি উত্তর Sir।"}])
+        stub.say_line = lambda prompt: "ধাপ শেষ Sir।"
+        orch = Orchestrator(self.ctx.controller, client=stub)
+        seen: list = []
+        orch.tts_fn = lambda text, style=None: (seen.append(text), "AUD")[1]
+        orch._run_one("কেমন আছো?", "ASSISTANT")
+        time.sleep(0.6)
+        self.assertEqual(seen, ["সরাসরি উত্তর Sir।"])
+
+    def test_announce_fallback_is_factual_readout(self):
+        # No brain line available (stub has no say_line): the announcement
+        # falls back to the step's factual report/task text — never canned.
+        stub = _StubClient([
+            {"action": "WAIT", "seconds": 0},
+            {"action": "DONE", "reply": "শেষ Sir।"},
+        ])
+        stub.plan_goal = lambda goal, apps_summary="": [
+            {"task": "একটু অপেক্ষা করো", "action": "WAIT"}]
+        orch = Orchestrator(self.ctx.controller, client=stub)
+        seen: list = []
+        orch.tts_fn = lambda text, style=None: (seen.append(text), "AUD")[1]
+        mem = task_memory.TaskMemory(os.path.join(tempfile.mkdtemp(), "mem.json"))
+        with mock.patch.object(agent.task_memory, "MEMORY", mem):
+            orch._run_one("একটু অপেক্ষা করো", "AGENT")
+        self._wait_spoken(seen, 3)
+        self.assertTrue(any(("WAIT" in s or "Waited" in s or "অপেক্ষা" in s) for s in seen), seen)
+        self.assertNotIn("ধাপ শেষ Sir।", seen)
 
 
 class TestPromptsAndSpeed(Base):

@@ -163,6 +163,7 @@
   let isListening = false;
   let isBusy = false;
   let isSpeakingAudio = false; window.__omniSpeaking = false;
+  const speechQueue = []; let speechQueueBusy = false;
   let speakingStartedAt = 0;
   let micRestartTimer = null;
   let currentMode = "ASSISTANT";
@@ -1422,7 +1423,8 @@
   updateMuteUi();
 
   // ---- AUDIO STOP & CLEANUP ----
-  function stopSpeaking() {
+  function stopSpeaking(clearQueue = true) {
+    if (clearQueue) { speechQueue.length = 0; speechQueueBusy = false; }
     isSpeakingAudio = false; window.__omniSpeaking = false;
     if (activeTtsAbort) { try { activeTtsAbort.abort(); } catch (_) {} activeTtsAbort = null; }
     if (activeAudioSource) { try { activeAudioSource.onended = null; activeAudioSource.stop(); activeAudioSource.disconnect(); } catch (_) {} activeAudioSource = null; }
@@ -1472,15 +1474,35 @@
     a.play().catch(onEnded);
   }
 
-  async function playCachedAudio(audioId, onReadyToShow = null, statusLabel = null) {
+  // Real-time voice lines (step announcements, then the final reply) play
+  // through this FIFO queue — one finishes before the next starts, so a
+  // sentence is never cut off by the following one.
+  function playQueuedSpeech(audioId) {
+    speechQueueBusy = true;
+    playCachedAudio(audioId, null, null, () => {
+      speechQueueBusy = false;
+      const next = speechQueue.shift();
+      if (next) playQueuedSpeech(next);
+      else if (pendingStartupSpeechText) unlockAudioEngine();
+    });
+  }
+  function enqueueSpeech(audioId) {
+    if (!audioId) return;
+    if (speechQueueBusy || isSpeakingAudio || speechQueue.length) speechQueue.push(audioId);
+    else playQueuedSpeech(audioId);
+  }
+
+  async function playCachedAudio(audioId, onReadyToShow = null, statusLabel = null, onEnded = null) {
     let shown = false;
     const showOnce = () => { if (!shown) { shown = true; if (onReadyToShow) onReadyToShow(); } };
-    if (!audioId || isVoiceMuted) { showOnce(); scheduleMicRestart(200); return; }
-    if (playedAudioIds.has(audioId)) { showOnce(); return; }
+    let endedFired = false;
+    const fireEnd = () => { if (!endedFired) { endedFired = true; if (onEnded) { try { onEnded(); } catch (_) {} } } };
+    if (!audioId || isVoiceMuted) { showOnce(); scheduleMicRestart(200); fireEnd(); return; }
+    if (playedAudioIds.has(audioId)) { showOnce(); fireEnd(); return; }
     playedAudioIds.add(audioId);
     if (playedAudioIds.size > 40) { const first = playedAudioIds.values().next().value; playedAudioIds.delete(first); }
 
-    stopSpeaking(); isSpeakingAudio = true; window.__omniSpeaking = true; speakingStartedAt = performance.now(); pauseListeningForSystem();
+    stopSpeaking(false); isSpeakingAudio = true; window.__omniSpeaking = true; speakingStartedAt = performance.now(); pauseListeningForSystem();
     const url = `/api/audio/${encodeURIComponent(audioId)}?token=${encodeURIComponent(token)}`;
     const controller = new AbortController(); activeTtsAbort = controller;
 
@@ -1490,6 +1512,7 @@
       isSpeakingAudio = false; window.__omniSpeaking = false;
       if (!isListening && !isBusy) { pill.className = "pill WAKE"; pillText.textContent = "Standby"; }
       scheduleMicRestart(200);
+      fireEnd();
     };
 
     const showTimer = setTimeout(showOnce, 280);
@@ -1498,7 +1521,7 @@
       const res = await fetch(url, { signal: controller.signal });
       if (!res.ok) throw new Error("Audio fetch failed");
       const arrBuf = await res.arrayBuffer();
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted) { fireEnd(); return; }
 
       const ctx = getOrCreateAudioCtx(false);
       if (ctx && ctx.state === "suspended") { try { await ctx.resume(); } catch (_) {} }
@@ -2030,7 +2053,7 @@
   function bp2Pill(status) {
     // Example-style pills: DONE green / RUNNING blue / PENDING amber / FAILED red.
     const st = String(status || "").toLowerCase();
-    if (st === "done" || st === "ready") return ["done", "Done"];
+    if (st === "done" || st === "ready") return ["done", "Completed"];
     if (st === "active" || st === "running") return ["active", "Running"];
     if (st === "failed") return ["failed", "Failed"];
     return ["pending", "Pending"];
@@ -2050,18 +2073,26 @@
     const NS = "http://www.w3.org/2000/svg";
     svg.innerHTML = "";
     const dot = (el, fx, fy) => [el.offsetLeft + el.offsetWidth * fx, el.offsetTop + el.offsetHeight * fy];
-    const wire = (p1, p2, cls) => {
+    const wireDot = (cx, cy, cls) => {
+      const c = document.createElementNS(NS, "circle");
+      c.setAttribute("cx", String(cx)); c.setAttribute("cy", String(cy)); c.setAttribute("r", "3.6");
+      c.setAttribute("class", "bp2-wire-dot " + cls);
+      svg.appendChild(c);
+    };
+    const wire = (p1, p2, cls, lbl) => {
       const dy = Math.max(18, Math.abs(p2[1] - p1[1]) * 0.45);
       const path = document.createElementNS(NS, "path");
       path.setAttribute("class", "bp2-wire " + cls);
       path.setAttribute("d", `M ${p1[0]} ${p1[1]} C ${p1[0]} ${p1[1] + dy}, ${p2[0]} ${p2[1] - dy}, ${p2[0]} ${p2[1]}`);
       svg.appendChild(path);
-      [p1, p2].forEach(([cx, cy]) => {
-        const c = document.createElementNS(NS, "circle");
-        c.setAttribute("cx", String(cx)); c.setAttribute("cy", String(cy)); c.setAttribute("r", "3.6");
-        c.setAttribute("class", "bp2-wire-dot " + cls);
-        svg.appendChild(c);
-      });
+      wireDot(p1[0], p1[1], cls); wireDot(p2[0], p2[1], cls);
+      if (lbl) {
+        const t = document.createElementNS(NS, "text");
+        t.setAttribute("x", String((p1[0] + p2[0]) / 2)); t.setAttribute("y", String((p1[1] + p2[1]) / 2 - 4));
+        t.setAttribute("class", "bp2-wire-label"); t.setAttribute("text-anchor", "middle");
+        t.textContent = lbl;
+        svg.appendChild(t);
+      }
     };
     const clsFor = (toStatus, toRole, fromDone) => {
       if (toStatus === "failed") return "alert";
@@ -2075,8 +2106,17 @@
     const subs = items.filter((i) => i.role === "sub");
     const fin = items.find((i) => i.role === "final");
     if (input && orch) wire(dot(input.el, 0.78, 1), dot(orch.el, 0.78, 0), clsFor(orch.status, "orch", true));
-    if (orch) subs.forEach((s) => wire(dot(orch.el, 0.3, 1), dot(s.el, 0.24, 0), clsFor(s.status, "sub", orch.status === "done")));
-    if (fin) subs.forEach((s) => wire(dot(s.el, 0.78, 1), dot(fin.el, 0.3, 0), clsFor(fin.status, "final", s.status === "done")));
+    if (orch) subs.forEach((s, si) => wire(dot(orch.el, 0.3, 1), dot(s.el, 0.24, 0), clsFor(s.status, "sub", orch.status === "done"), si === 0 ? "Task Delegation" : ""));
+    if (fin) subs.forEach((s, si) => wire(dot(s.el, 0.78, 1), dot(fin.el, 0.3, 0), clsFor(fin.status, "final", s.status === "done"), si === 0 ? "Completed Work" : ""));
+    // Closed loop (like the picture): the delivered result goes back to Sir.
+    if (fin && input && fin.status === "done") {
+      const a = dot(fin.el, 0, 0.62), b = dot(input.el, 0, 0.5);
+      const path = document.createElementNS(NS, "path");
+      path.setAttribute("class", "bp2-wire traveled loopback");
+      path.setAttribute("d", `M ${a[0]} ${a[1]} C 6 ${a[1]}, 6 ${b[1]}, ${b[0]} ${b[1]}`);
+      svg.appendChild(path);
+      wireDot(a[0], a[1], "traveled"); wireDot(b[0], b[1], "traveled");
+    }
     if (!subs.length && orch && fin) wire(dot(orch.el, 0.5, 1), dot(fin.el, 0.5, 0), clsFor(fin.status, "final", orch.status === "done"));
   }
 
@@ -2157,27 +2197,28 @@
           wrap.appendChild(card);
           items.push({ el: card, role, status: status || "" });
         };
-        // 1) User task input
+        const allDone = steps.every((s) => s.status === "done");
+        const anyFailed = steps.some((s) => s.status === "failed");
+        // 1) User task input (Sir → Omni, like the picture's client card)
         {
-          const [pc, pt] = bp2Pill("done");
+          const finished = bp.plan_only || bp.status === "done" || allDone;
           const bullets = [];
           if (bp.mode) bullets.push("Mode: " + bp.mode);
           bullets.push(steps.length + " ধাপের কাজ");
-          add(bp2Card("bp2-input done", "👤", "USER TASK INPUT", pc, pt, bp.goal || "", bullets), "input", "done");
+          add(bp2Card("bp2-input done", "👤", "USER • CLIENT", "done", finished ? "Completed" : "Active", bp.goal || "", bullets), "input", "done");
         }
         // 2) Main orchestrator
-        const allDone = steps.every((s) => s.status === "done");
-        const anyFailed = steps.some((s) => s.status === "failed");
         {
           const working = !allDone && !bp.plan_only;
           const workers = [...new Set(steps.map((s) => s.worker_label || s.agent || "").filter(Boolean))];
           const bullets = [
-            steps.length + " ধাপে বিভক্ত (Task Divider)",
-            workers.length ? "ওয়ার্কার: " + workers.slice(0, 3).join(" • ") : "",
-            bp.plan_only ? "শুধু নকশা — কাজ শুরু হয়নি" : "ধাপে ধাপে Worker-দের কাজ বণ্টন",
+            "1. " + steps.length + " ধাপে ভাগ করে Officer-দের দায়িত্ব দেওয়া",
+            "2. সবার কাজ জমা নিয়ে চূড়ান্ত ফল তৈরি",
+            workers.length ? "Officer: " + workers.slice(0, 3).join(" • ") : "",
+            bp.plan_only ? "শুধু নকশা — কাজ শুরু হয়নি" : "",
           ];
           add(bp2Card("bp2-orch" + (working ? " active" : " done"), "🧭", "MAIN ORCHESTRATOR",
-            working ? "orch" : "done", working ? "Orchestrating" : "Done",
+            working ? "orch" : "done", working ? "Orchestrating" : "Completed",
             "OMNI Orchestrator", bullets), "orch", working ? "active" : "done");
         }
         // 3) Sub-agent cards (one per plan step)
@@ -2201,8 +2242,8 @@
           const bullets = [doneCount + "/" + steps.length + " ধাপ সম্পন্ন"];
           if (lastReport && !ready) bullets.push(lastReport);
           if (bp.plan_only) bullets.push(steps.length + " ধাপের নকশা তৈরি");
-          else if (ready) bullets.push("সব কাজ শেষ — ফলাফল উপরে চ্যাটে দেখুন");
-          add(bp2Card("bp2-final " + cls, "📦", "FINAL OUTPUT", pc, pt, bp.plan_only ? "Blueprint Ready" : "Final Result", bullets), "final", cls);
+          else if (ready) bullets.push("ডেলিভারি তৈরি — Sir-এর হাতে তুলে দেওয়া হলো");
+          add(bp2Card("bp2-final " + cls, "📦", "FINAL OUTPUT", pc, pt, bp.plan_only ? "Blueprint Ready" : (ready ? "Final Delivery to Sir" : "Final Result"), bullets), "final", cls);
         }
         blueprintList.appendChild(wrap);
         requestAnimationFrame(() => drawBpDiagram(wrap, svg, items));
@@ -2775,8 +2816,9 @@
         } else if (ev === "chat_audio") {
           pendingVoice.delete(d.id);
           if (d.audio_id) {
-            if (!speechText) playCachedAudio(d.audio_id);
-            else setTimeout(() => { if (!playedAudioIds.has(d.audio_id)) playCachedAudio(d.audio_id); }, 900);
+            const queueIt = String(d.id || "").startsWith("step-") || speechQueueBusy || speechQueue.length > 0;
+            if (!speechText) { if (queueIt) enqueueSpeech(d.audio_id); else playCachedAudio(d.audio_id); }
+            else setTimeout(() => { if (!playedAudioIds.has(d.audio_id)) { if (queueIt) enqueueSpeech(d.audio_id); else playCachedAudio(d.audio_id); } }, 900);
           }
         } else if (ev === "chat") {
           seenChat.add(chatKey(d));
@@ -2785,7 +2827,7 @@
             // Text appears the instant it exists; the voice starts right behind it
             // (generated in parallel on the server), so text and speech stay in sync.
             appendChat(d.role, d.text, d.t);
-            if (d.audio_id && !isVoiceMuted) playCachedAudio(d.audio_id);
+            if (d.audio_id && !isVoiceMuted) { if (speechQueueBusy || speechQueue.length) enqueueSpeech(d.audio_id); else playCachedAudio(d.audio_id); }
             else {
               if (!d.audio_pending && !isVoiceMuted) JarvisSfx.playVoiceComm();
               if (!d.audio_pending && !isBusy) scheduleMicRestart(200);

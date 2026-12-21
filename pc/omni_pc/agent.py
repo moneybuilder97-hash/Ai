@@ -5,6 +5,7 @@ import http.client
 import os
 import json
 import re
+import queue
 import threading
 import time
 import urllib.parse
@@ -640,6 +641,14 @@ class Orchestrator:
         self._current_goal = ""
         self._current_mode = "ASSISTANT"
         self._replaced = False
+        # Real-time step voice (Sir: every finished/problem step is SPOKEN at
+        # once, brain-phrased, through a FIFO announcer queue so lines never
+        # overlap): (gen, instruction, factual fallback) items.
+        self._announce_q: queue.Queue = queue.Queue()
+        self._announce_thread: threading.Thread | None = None
+        self._announce_gen = 0
+        self._announce_enabled = False
+        self._announce_brain_fails = 0
 
     def submit(self, text: str, mode: str | None = None) -> bool:
         return bool(self.submit_rich(text, mode).get("ok"))
@@ -752,6 +761,44 @@ class Orchestrator:
             if line:
                 return line
         return fallback
+
+    def _announce_loop(self) -> None:
+        """Speak step updates one-by-one as they happen (never overlapping,
+        never blocking the work). Brain phrases each line; if the brain
+        stops answering, fall back to the factual readout (report/task)."""
+        while True:
+            try:
+                gen, instruction, fallback = self._announce_q.get(timeout=1)
+            except Exception:
+                continue
+            try:
+                if gen != self._announce_gen or self._cancel.is_set():
+                    continue
+                if not (self.tts_fn and config.api_key()):
+                    continue
+                line = ""
+                if self._announce_brain_fails < 2:
+                    line = self._brain_say(instruction, fallback="")
+                    if line:
+                        self._announce_brain_fails = 0
+                    else:
+                        self._announce_brain_fails += 1
+                if not line:
+                    line = fallback
+                if line and gen == self._announce_gen and not self._cancel.is_set():
+                    audio_id = self.tts_fn(line)
+                    if audio_id:
+                        STATE.publish("chat_audio", {"id": f"step-{uuid.uuid4().hex[:8]}", "audio_id": audio_id})
+            except Exception:
+                pass
+
+    def _enqueue_announce(self, instruction: str, fallback: str = "") -> None:
+        if not self._announce_enabled:
+            return
+        if self._announce_thread is None:
+            self._announce_thread = threading.Thread(target=self._announce_loop, daemon=True, name="omni-announcer")
+            self._announce_thread.start()
+        self._announce_q.put((self._announce_gen, instruction, fallback))
 
     def stop(self) -> None:
         self._cancel.set()
@@ -867,11 +914,12 @@ class Orchestrator:
         STATE.set_busy(False)
         threading.Timer(2.0, lambda: None if STATE.busy else STATE.set_visual("WAKE", "Standby")).start()
 
-    def _set_blueprint_step(self, bp: dict, index: int, status: str) -> None:
+    def _set_blueprint_step(self, bp: dict, index: int, status: str, announce: bool = True) -> None:
         steps = bp.get("steps") or []
         if not steps:
             return
         idx = max(0, min(int(index), len(steps) - 1))
+        prev_status = steps[idx].get("status") or ""
         for i, st in enumerate(steps):
             if i < idx and st.get("status") != "failed":
                 st["status"] = "done"
@@ -881,6 +929,20 @@ class Orchestrator:
                 st["status"] = "pending"
         bp["current"] = idx
         STATE.set_blueprint(bp)
+        # Real-time voice: Sir hears each step land the moment it lands.
+        if announce and self._announce_enabled and status in ("done", "failed") and prev_status != status:
+            _st = steps[idx]
+            _task = str(_st.get("task") or "")
+            _report = str(_st.get("report") or "")
+            _fact = (_report or _task)[:140]
+            if status == "done":
+                self._enqueue_announce(
+                    f"একটা ধাপ সম্পন্ন হয়েছে। কাজ: \"{_task}\"। বিস্তারিত: {_report}। Sir-কে এক বাক্যে জানাও এই ধাপ শেষ। শুধু বলার লাইনটা দাও।",
+                    fallback=_fact)
+            else:
+                self._enqueue_announce(
+                    f"একটা ধাপ করা যায়নি। কাজ: \"{_task}\"। সমস্যা/বিবরণ: {_report}। Sir-কে এক বাক্যে সত্যিটা জানাও। শুধু বলার লাইনটা দাও।",
+                    fallback=_fact)
 
     def _vary_reply(self, reply: str) -> str:
         """Unique-speech guard: if this exact line was just spoken, say it
@@ -1003,6 +1065,14 @@ class Orchestrator:
         if plan_only:
             blueprint["plan_only"] = True
         STATE.set_blueprint(blueprint)
+        # New run: stale queued announcements from any previous goal die here.
+        self._announce_gen += 1
+        self._announce_brain_fails = 0
+        self._announce_enabled = bool(mode == "AGENT" and blueprint.get("steps") and not plan_only)
+        if self._announce_enabled:
+            self._enqueue_announce(
+                f"Sir-এর কাজের নকশা তৈরি হয়ে গেছে: \"{goal}\"। মোট {len(blueprint.get('steps') or [])} ধাপ। এক বাক্যে জানাও নকশা তৈরি, এখন ধাপে ধাপে কাজ শুরু হচ্ছে। শুধু বলার লাইনটা দাও।",
+                fallback=f"{len(blueprint.get('steps') or [])} ধাপের নকশা তৈরি।")
         if mode == "AGENT":
             STATE.set_agent_activity("TASK_DIVIDER", "DONE", f"{len(blueprint.get('steps') or [])} tasks")
         STATE.set_live_activity(f"নকশা তৈরি — কাজ শুরু: {goal[:70]}", step=0)
@@ -1107,7 +1177,11 @@ class Orchestrator:
                         failed_sigs[_csig] = _reason
                         STATE.set_agent_activity("CHECKER", "FAILED", _reason[:60])
                         STATE.log("CHECKER", f"step {_chk['step']} FAILED ({_n}/3): {_reason}")
-                        self._set_blueprint_step(blueprint, _chk["step"] - 1, "failed")
+                        self._set_blueprint_step(blueprint, _chk["step"] - 1, "failed", announce=False)
+                        if _n == 1:
+                            self._enqueue_announce(
+                                f"একটা সমস্যা হয়েছে, ঠিক করে আবার চেষ্টা করছি। কাজ: \"{goal}\"। সমস্যা: {_reason}। Sir-কে এক বাক্যে জানাও। শুধু লাইনটা দাও।",
+                                fallback=str(_reason)[:140])
                         history.append(f"CHECKER FAILED step {_chk['step']}: {_reason}. Attempt {_n} of 3 — fix the approach and retry differently.")
                         try:
                             task_memory.MEMORY.record_lesson(goal, _reason, "")
@@ -1243,7 +1317,7 @@ class Orchestrator:
                 if reason and not self._ask_approval(reason):
                     history.append(f"{step}. {sig} -> DENIED by Mubarak Sir")
                     STATE.log("GUARDIAN", "Denied by user")
-                    self._set_blueprint_step(blueprint, step - 1, "failed")
+                    self._set_blueprint_step(blueprint, step - 1, "failed", announce=False)
                     final_reply = self._brain_say(
                         f"Sir অনুমতি দেননি বলে এই কাজটি করা হয়নি। কারণ ছিল: {reason}। এক বাক্যে জানাও। শুধু লাইনটা দাও।",
                         fallback=str(reason or "").strip())
