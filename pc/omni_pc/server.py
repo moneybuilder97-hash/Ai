@@ -546,7 +546,10 @@ def synthesize_gemini_tts(
 
     clean_text = re.sub(r"[*_#`~]+", " ", str(text or "")).strip()
     clean_text = re.sub(r"https?://\S+", "", clean_text).strip()
-    clean_text = re.sub(r"\s+", " ", clean_text)[:1200]
+    clean_text = re.sub(r"\s+", " ", clean_text).strip()
+    if len(clean_text) > 4000:  # never cut mid-sentence: end at a sentence boundary
+        _cut = max(clean_text.rfind("।", 0, 4000), clean_text.rfind(".", 0, 4000))
+        clean_text = clean_text[:_cut + 1] if _cut > 2000 else clean_text[:4000]
     if not clean_text:
         raise RuntimeError("Empty text for TTS.")
 
@@ -561,7 +564,7 @@ def synthesize_gemini_tts(
             STATE.log("VOICE", f"gender lock: {_requested_voice} -> {chosen_voice}")
         except Exception:
             pass
-    chosen_style = (style or "warm, natural, human, clear, brisk and moderately fast, lively conversational pace (never slow or drawn-out, never rushed)").strip()
+    chosen_style = (style or "warm, natural, friendly human voice, clear, brisk and fast at a natural conversational speed (about 170 words per minute), smooth continuous speech with no long pauses, no robotic or monotone tone, exactly like a real human assistant speaking quickly and warmly to Sir").strip()
 
     ordered_models: list[str] = []
     for m in (

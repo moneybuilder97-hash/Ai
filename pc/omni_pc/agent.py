@@ -145,7 +145,7 @@ def learn_entities_from_text(text: str, memory) -> int:
     return learned
 
 
-def _speech_text(text: str, limit: int = 450) -> str:
+def _speech_text(text: str, limit: int = 380) -> str:
     """What actually gets spoken: long results (file contents etc.) are
     shown in chat in full, but only the opening is read aloud — this keeps
     speech brisk instead of reading a whole wall of text at Sir."""
@@ -567,6 +567,16 @@ def looks_like_plain_question(goal: str) -> bool:
     return text.endswith("?") or any(low.startswith(q) for q in _QUESTION_STARTS)
 
 
+def looks_like_plan_request(goal: str) -> bool:
+    """True when Sir is asking Omni to MAKE a plan/blueprint itself — those
+    goals always run the Planner and deliver the card diagram, even when
+    they are phrased like a plain question."""
+    low = str(goal or "").lower()
+    return any(w in low for w in (
+        "প্ল্যান", "প্লান", "নকশা", "ব্লুপ্রিন্ট", "পরিকল্পনা",
+        "blueprint", "diagram", "make a plan", "create a plan"))
+
+
 def is_key_error(exc: Exception) -> bool:
     """True when Gemini rejected the API key itself (401 / API key not valid)."""
     s = str(exc)
@@ -978,8 +988,10 @@ class Orchestrator:
         # then Task Divider assigns each step to a Worker Agent — all BEFORE
         # the first action, shown live in the HUD. ASSISTANT mode keeps only
         # the fast template (no planner call).
+        plan_request = looks_like_plan_request(goal)
+        plan_only = False
         plan_steps = None
-        if mode == "AGENT" and not looks_like_plain_question(goal):
+        if mode == "AGENT" and (plan_request or not looks_like_plain_question(goal)):
             STATE.set_agent_activity("PLANNER", "PLANNING", goal[:60])
             try:
                 plan_steps = self.client.plan_goal(goal, appmod.summary())
@@ -990,6 +1002,9 @@ class Orchestrator:
                 f"{len(plan_steps)} steps" if plan_steps else "fallback template")
             STATE.set_agent_activity("TASK_DIVIDER", "RUNNING", "dividing plan")
         blueprint = build_blueprint(goal, mode, plan_steps)
+        plan_only = bool(plan_request and plan_steps)
+        if plan_only:
+            blueprint["plan_only"] = True
         STATE.set_blueprint(blueprint)
         if mode == "AGENT":
             STATE.set_agent_activity("TASK_DIVIDER", "DONE", f"{len(blueprint.get('steps') or [])} tasks")
@@ -1045,6 +1060,17 @@ class Orchestrator:
                     # Replaced by Sir's new instruction: the worker starts the new
                     # goal next, so this run stays silent (no stale reply).
                     final_reply = "" if self._replace_next is not None else "ঠিক আছে Mubarak Sir, থামিয়ে দিয়েছি।"
+                    break
+
+                if plan_only:
+                    # Sir asked for the plan itself: the diagram IS the
+                    # deliverable — mark every card done and report it.
+                    for _st in blueprint.get("steps") or []:
+                        if _st.get("status") != "failed":
+                            _st["status"] = "done"
+                            _st["report"] = _st.get("report") or "নকশা তৈরি"
+                    STATE.set_blueprint(blueprint)
+                    final_reply = "নকশা তৈরি করে দিয়েছি Sir — কার্ডে কার্ডে ধাপগুলো দেখুন।"
                     break
 
                 # Mid-task notes/questions from Sir arrive here, before deciding.

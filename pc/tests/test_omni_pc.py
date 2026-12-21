@@ -956,10 +956,10 @@ class TestPhase8FollowUp(Base):
         html = self._read("index.html")
         self.assertRegex(html, r"/app\.js\?v=\d+_\d+")
         js = self._read("app.js")
-        for marker in ("currentPersonaGender", "drawBpWires", "bp-card", "bp-flow-wrap", "title_bn"):
+        for marker in ("currentPersonaGender", "drawBpDiagram", "bp-diagram-card", "bp-diagram-wrap", "title_bn"):
             self.assertIn(marker, js)
         css = self._read("style.css")
-        for marker in (".bp-card", ".bp-wire", ".bp-flow-wrap", "bpDash"):
+        for marker in (".bp-diagram-card", ".bp-wire", ".bp-diagram-wrap", "bpDash"):
             self.assertIn(marker, css)
 
 
@@ -1028,6 +1028,64 @@ class TestVisitClockNews(Base):
             self.assertIn(marker, js)
         css = self._read("style.css")
         self.assertIn(".hud-clock-bar", css)
+
+
+class TestSpeechSpeedBlueprint(Base):
+    """Speed/human speech (no mid-sentence cuts) + blueprint circuit diagram
+    + plan-requests actually building the diagram."""
+
+    def _read(self, rel):
+        import pathlib as _pl
+        return (_pl.Path(__file__).resolve().parent.parent / "omni_pc" / "web" / rel).read_text(encoding="utf-8")
+
+    def test_tts_fast_human_style_and_sentence_cap(self):
+        seen: list = []
+
+        def fake_rest(text, model, voice, style, key, base):
+            seen.append((text, style))
+            return (b"RIFFfake", "audio/wav")
+
+        with mock.patch.object(server, "_synthesize_via_rest_tts", side_effect=fake_rest):
+            server.synthesize_gemini_tts("কথা। " * 900)
+        self.assertTrue(seen)
+        text, style = seen[0]
+        self.assertLessEqual(len(text), 4001)
+        self.assertTrue(text.endswith("।"))  # never cut mid-sentence
+        self.assertIn("170 words per minute", style)
+        self.assertIn("human", style)
+        self.assertIn("no robotic", style)
+
+    def test_plan_request_builds_completed_diagram(self):
+        self.assertTrue(agent.looks_like_plan_request("তুমি একটা প্ল্যান তৈরি করো"))
+        self.assertTrue(agent.looks_like_plan_request("একটা নকশা বানাও"))
+        self.assertFalse(agent.looks_like_plan_request("Chrome খোলো"))
+        stub = _StubClient([])
+        stub.plan_goal = lambda goal, apps_summary="": [
+            {"task": "Chrome খোলো", "action": "OPEN_APP"},
+            {"task": "ভিডিও সার্চ করো", "action": "SEARCH_WEB"},
+        ]
+        orch = Orchestrator(PCController())
+        orch.client = stub
+        orch.tts_fn = None
+        reply = orch._run_one("একটা প্ল্যান তৈরি করো", "AGENT")
+        self.assertIn("নকশা তৈরি করে দিয়েছি", reply)
+        self.assertEqual(stub.seen_history, [])  # plan delivered without acting steps
+        bp = STATE.snapshot()["blueprint"]
+        self.assertTrue(bp.get("plan_only"))
+        self.assertTrue(bp["steps"])
+        self.assertTrue(all(s["status"] == "done" for s in bp["steps"]))
+
+    def test_diagram_and_fast_playback_static(self):
+        js = self._read("app.js")
+        for marker in ("playSpeechBytes", "playbackRate = 1.18", "preservesPitch",
+                       "drawBpDiagram", "bp-diagram-card", "bp-goal-card",
+                       "blueprintGoal.hidden = true", "__bpAutoOpenedFor"):
+            self.assertIn(marker, js)
+        css = self._read("style.css")
+        for marker in (".bp-diagram-wrap", ".bp-diagram-card", ".bp-goal-card"):
+            self.assertIn(marker, css)
+        html = self._read("index.html")
+        self.assertRegex(html, r"/app\.js\?v=\d+_\d+")
 
 
 class TestPromptsAndSpeed(Base):

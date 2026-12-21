@@ -1447,6 +1447,31 @@
     }
   }
 
+  // Fast human playback: a media element routed through WebAudio at
+  // playbackRate 1.18 with preservesPitch — quicker speech, no chipmunk
+  // pitch shift, no decode stalls mid-sentence; lip-sync still taps it.
+  function playSpeechBytes(arrBuf, onEnded) {
+    const blobUrl = URL.createObjectURL(new Blob([arrBuf], { type: "audio/wav" }));
+    activeHtmlAudioUrl = blobUrl;
+    const a = new Audio(blobUrl);
+    activeHtmlAudio = a;
+    a.volume = 1.0;
+    try { a.playbackRate = 1.18; a.preservesPitch = true; } catch (_) {}
+    a.onended = onEnded;
+    a.onerror = onEnded;
+    const ctx = getOrCreateAudioCtx(false);
+    if (ctx && ctx.state === "running") {
+      try {
+        const src = ctx.createMediaElementSource(a);
+        connectLipSyncAnalyser(ctx, src);
+        activeAudioSource = src;
+        a.play().catch(() => { try { src.disconnect(); } catch (_) {} });
+        return;
+      } catch (_) { /* plain element fallback below */ }
+    }
+    a.play().catch(onEnded);
+  }
+
   async function playCachedAudio(audioId, onReadyToShow = null, statusLabel = null) {
     let shown = false;
     const showOnce = () => { if (!shown) { shown = true; if (onReadyToShow) onReadyToShow(); } };
@@ -1476,28 +1501,12 @@
       if (controller.signal.aborted) return;
 
       const ctx = getOrCreateAudioCtx(false);
-      if (ctx) {
-        if (ctx.state === "suspended") { try { await ctx.resume(); } catch (_) {} }
-        if (ctx.state === "running") {
-          const decoded = await ctx.decodeAudioData(arrBuf.slice(0));
-          if (controller.signal.aborted) return;
-          const src = ctx.createBufferSource();
-          src.buffer = decoded; connectLipSyncAnalyser(ctx, src);
-          activeAudioSource = src;
-          speakingStartedAt = performance.now();
-          JarvisSfx.playVoiceComm();
-          showOnce();
-          pill.className = "pill SPEAKING"; pillText.textContent = statusLabel || `Speaking (${currentTtsVoice})`;
-          src.onended = finish; src.start(0);
-          return;
-        }
-      }
-      const blobUrl = URL.createObjectURL(new Blob([arrBuf], { type: "audio/wav" }));
-      activeHtmlAudioUrl = blobUrl;
-      const a = new Audio(blobUrl); activeHtmlAudio = a; a.volume = 1.0;
-      a.onplay = () => { speakingStartedAt = performance.now(); JarvisSfx.playVoiceComm(); showOnce(); pill.className = "pill SPEAKING"; pillText.textContent = statusLabel || `Speaking (${currentTtsVoice})`; };
-      a.onended = finish; a.onerror = finish;
-      await a.play();
+      if (ctx && ctx.state === "suspended") { try { await ctx.resume(); } catch (_) {} }
+      speakingStartedAt = performance.now();
+      JarvisSfx.playVoiceComm();
+      showOnce();
+      pill.className = "pill SPEAKING"; pillText.textContent = statusLabel || `Speaking (${currentTtsVoice})`;
+      playSpeechBytes(arrBuf, finish);
     } catch (_) { finish(); }
     finally { if (activeTtsAbort === controller) activeTtsAbort = null; }
   }
@@ -2029,10 +2038,11 @@
 
   const BP_AGENT_SHORT = { NEXUS_PLANNER: "MAIN", SPECTRA_VISION: "VISION", EXECUTOR_BOT: "EXECUTOR", GUARDIAN_CORE: "GUARDIAN" };
   const BP_STATUS_LABEL = { pending: "Pending", active: "Running", running: "Running", done: "Done", failed: "Failed" };
-  function drawBpWires(wrap, svg, steps) {
+  function drawBpDiagram(wrap, svg, items) {
+    // items: [{el, status}] in flow order (goal card first). Curved wires
+    // join card edge to card edge, bending like the circuit-hub traces.
     if (!wrap || !svg) return;
-    const cards = wrap.querySelectorAll(".bp-card");
-    if (cards.length < 2) { svg.innerHTML = ""; return; }
+    if (!items || items.length < 2) { svg.innerHTML = ""; return; }
     const W = wrap.offsetWidth, H = wrap.offsetHeight;
     if (!W || !H) return;
     svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
@@ -2040,22 +2050,29 @@
     svg.setAttribute("height", String(H));
     const NS = "http://www.w3.org/2000/svg";
     svg.innerHTML = "";
-    const bulge = 36;
-    for (let i = 0; i < cards.length - 1; i++) {
-      const a = cards[i], b = cards[i + 1];
-      const x1 = a.offsetLeft + a.offsetWidth * (i % 2 === 0 ? 0.78 : 0.22);
-      const y1 = a.offsetTop + a.offsetHeight;
-      const x2 = b.offsetLeft + b.offsetWidth * (i % 2 === 0 ? 0.22 : 0.78);
-      const y2 = b.offsetTop;
-      const dy = Math.max(18, (y2 - y1) / 2);
-      const dir = i % 2 === 0 ? 1 : -1;
-      const nextSt = (steps[i + 1] && steps[i + 1].status) || "";
+    for (let i = 0; i < items.length - 1; i++) {
+      const a = items[i].el, b = items[i + 1].el;
+      const acx = a.offsetLeft + a.offsetWidth / 2, acy = a.offsetTop + a.offsetHeight / 2;
+      const bcx = b.offsetLeft + b.offsetWidth / 2, bcy = b.offsetTop + b.offsetHeight / 2;
+      let x1, y1, x2, y2, c1x, c1y, c2x, c2y;
+      if (Math.abs(bcx - acx) > Math.abs(bcy - acy)) {
+        const dir = bcx > acx ? 1 : -1;
+        x1 = acx + dir * a.offsetWidth / 2; y1 = acy;
+        x2 = bcx - dir * b.offsetWidth / 2; y2 = bcy;
+        c1x = x1 + dir * 34; c1y = y1; c2x = x2 - dir * 34; c2y = y2;
+      } else {
+        const dir = bcy > acy ? 1 : -1;
+        x1 = acx; y1 = acy + dir * a.offsetHeight / 2;
+        x2 = bcx; y2 = bcy - dir * b.offsetHeight / 2;
+        c1x = x1; c1y = y1 + dir * 26; c2x = x2; c2y = y2 - dir * 26;
+      }
+      const nextSt = items[i + 1].status || "";
       const cls = nextSt === "failed" ? "bp-wire alert"
         : nextSt === "active" || nextSt === "running" ? "bp-wire active"
-        : (steps[i].status === "done" ? "bp-wire traveled" : "bp-wire");
+        : items[i].status === "done" ? "bp-wire traveled" : "bp-wire";
       const path = document.createElementNS(NS, "path");
       path.setAttribute("class", cls);
-      path.setAttribute("d", `M ${x1} ${y1} C ${x1 + dir * bulge} ${y1 + dy}, ${x2 - dir * bulge} ${y2 - dy}, ${x2} ${y2}`);
+      path.setAttribute("d", `M ${x1} ${y1} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${x2} ${y2}`);
       svg.appendChild(path);
       [[x1, y1], [x2, y2]].forEach(([cx, cy]) => {
         const c = document.createElementNS(NS, "circle");
@@ -2069,13 +2086,14 @@
   if (!window.__bpResizeWired) {
     window.__bpResizeWired = true;
     window.addEventListener("resize", () => {
-      const wrap = blueprintList && blueprintList.querySelector(".bp-flow-wrap");
+      const wrap = blueprintList && blueprintList.querySelector(".bp-diagram-wrap");
       const svg = wrap && wrap.querySelector(".bp-wires");
       if (!wrap || !svg) return;
-      const fakeSteps = Array.from(wrap.querySelectorAll(".bp-card")).map((c) => ({
+      const items = Array.from(wrap.querySelectorAll(".bp-diagram-card")).map((c) => ({
+        el: c,
         status: c.classList.contains("failed") ? "failed" : c.classList.contains("active") ? "active" : c.classList.contains("done") ? "done" : ""
       }));
-      drawBpWires(wrap, svg, fakeSteps);
+      drawBpDiagram(wrap, svg, items);
     });
   }
 
@@ -2090,36 +2108,50 @@
         blueprintMini.appendChild(row);
       });
     }
-    if (blueprintGoal) {
-      blueprintGoal.textContent = bp && bp.goal
-        ? `লক্ষ্য: ${bp.goal}  •  অবস্থা: ${bp.status || "working"}`
-        : "কোনো কাজ চলছে না।";
-    }
+    if (blueprintGoal) blueprintGoal.hidden = true;  // the goal lives inside the first diagram card
     if (blueprintList) {
       blueprintList.innerHTML = "";
       if (!steps.length) {
-        const empty = document.createElement("div"); empty.className = "bp-card";
-        empty.textContent = "নকশা এখনো তৈরি হয়নি — Agent Mode-এ কাজ দিলেই এখানে কার্ডে কার্ডে ভাগ করে দেখা যাবে।";
+        const empty = document.createElement("div"); empty.className = "bp-diagram-card bp-goal-card";
+        empty.innerHTML = `<div class="bp-card-head"><span class="bp-agent">PLANNER</span></div><div class="bp-task">নকশা এখনো তৈরি হয়নি — Agent Mode-এ কাজ দিলেই এখানে কার্ডে কার্ডে নকশা দেখা যাবে।</div>`;
         blueprintList.appendChild(empty);
       } else {
-        // নকশা as a card flow: one card per step, curved wires snake from
-        // card to card (green = travelled, amber pulse = running, red = failed).
+        // নকশা as a circuit diagram: rectangular cards (like the MEMORY/CHAT
+        // panel cards) at their own places, curved wires joining card to
+        // card — green travelled, amber pulse running, red failed.
         const wrap = document.createElement("div");
-        wrap.className = "bp-flow-wrap";
+        wrap.className = "bp-diagram-wrap";
         const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
         svg.classList.add("bp-wires");
         svg.setAttribute("aria-hidden", "true");
         wrap.appendChild(svg);
+        const items = [];
+        if (bp && bp.goal) {
+          const goalCard = document.createElement("div");
+          goalCard.className = "bp-diagram-card bp-goal-card done";
+          goalCard.innerHTML = `<div class="bp-card-head"><span class="bp-num">🎯</span><span class="bp-agent">PLANNER • লক্ষ্য</span><span class="bp-st">${escapeHtml(BP_STATUS_LABEL[bp.status] || bp.status || "working")}</span></div><div class="bp-task">${escapeHtml(bp.goal)}</div>`;
+          wrap.appendChild(goalCard);
+          items.push({ el: goalCard, status: "done" });
+        }
         steps.forEach((s, i) => {
+          const row = Math.floor(i / 2), colInRow = i % 2;
+          const col = row % 2 === 0 ? colInRow : 1 - colInRow;  // serpentine flow
           const card = document.createElement("div");
-          card.className = "bp-card side-" + (i % 2 === 0 ? "l" : "r") + " " + (s.status || "");
+          card.className = "bp-diagram-card " + (s.status || "");
+          card.style.gridRowStart = String(row + 2);
+          card.style.gridColumnStart = String(col + 1);
           const report = s.report ? `<div class="bp-report">${escapeHtml(s.report)}</div>` : "";
           card.innerHTML = `<div class="bp-card-head"><span class="bp-num">${i + 1}</span><span class="bp-agent">${escapeHtml(s.worker_label || s.agent || "")}</span><span class="bp-st">${escapeHtml(BP_STATUS_LABEL[s.status] || s.status || "")}</span></div><div class="bp-task">${escapeHtml(s.task || "")}</div>${report}`;
           wrap.appendChild(card);
+          items.push({ el: card, status: s.status || "" });
         });
         blueprintList.appendChild(wrap);
-        requestAnimationFrame(() => drawBpWires(wrap, svg, steps));
+        requestAnimationFrame(() => drawBpDiagram(wrap, svg, items));
       }
+    }
+    if (bp && bp.plan_only && blueprintOverlay && bp.goal && bp.goal !== window.__bpAutoOpenedFor) {
+      window.__bpAutoOpenedFor = bp.goal;
+      blueprintOverlay.hidden = false;  // Sir asked for the plan — show him the diagram
     }
     renderQueue(queue);
   }
@@ -2509,16 +2541,11 @@
       if (!ctx) { pendingStartupSpeechText = text; finish(); return false; }
       if (ctx.state === "suspended") { try { await ctx.resume(); } catch (_) {} }
       if (ctx.state !== "running") { pendingStartupSpeechText = text; finish(); return false; }
-      const decoded = await ctx.decodeAudioData(arrBuf.slice(0));
       if (controller.signal.aborted) return false;
-      const src = ctx.createBufferSource();
-      src.buffer = decoded; connectLipSyncAnalyser(ctx, src);
-      activeAudioSource = src;
       speakingStartedAt = performance.now();
       JarvisSfx.playVoiceComm();
       pill.className = "pill SPEAKING"; pillText.textContent = `Speaking (${currentTtsVoice})`;
-      src.onended = finish;
-      src.start(0);
+      playSpeechBytes(arrBuf, finish);
       return true;
     } catch (_) {
       if (!controller.signal.aborted) pendingStartupSpeechText = text;
