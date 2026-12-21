@@ -16,6 +16,7 @@
     <div class="float-drag" id="floatDragHandle" title="Drag anywhere on screen">
       <span class="float-grip">⋮⋮</span>
       <span class="float-title">OMNI FLOAT</span>
+      <span class="float-live" id="floatLive" title="OMNI এখন কী করছে">Standby</span>
     </div>
     <div class="float-actions">
       <button class="float-btn" id="floatChatBtn" title="Open Chat">💬</button>
@@ -181,6 +182,8 @@
             <span class="twin-arrow orange-text">›</span>
           </div>
           <div class="mini-squad" id="squad"></div>
+          <div class="mini-blueprint" id="blueprintMini" title="নকশা (blueprint) — বড় করে দেখতে এখানে ট্যাপ করুন"></div>
+          <div class="meta-line" id="queueLine" hidden></div>
         </div>
       </div>
     </div>
@@ -226,6 +229,7 @@
         <div class="scan"></div>
       </div>
       <div class="err" id="screenShareStatus" style="margin-top: 10px; color: var(--p);">স্ক্রিনশট প্রসেস হচ্ছে...</div>
+      <div id="screenShareActivity" style="margin-top: 6px; font-size: 12.5px; color: var(--p); min-height: 18px;">OMNI এখন যেখানে কাজ করছে, সেটা এখানে দেখা যাবে…</div>
       <div class="row" style="margin-top: 14px;">
         <button class="btn ghost" id="screenShareRefreshBtn" type="button">🔄 REFRESH SNAPSHOT</button>
         <button class="btn" id="screenShareAskBtn" type="button">💬 ASK ABOUT SCREEN</button>
@@ -243,6 +247,23 @@
       <div class="log modal-log" id="log"></div>
       <div class="row" style="margin-top: 12px;">
         <button class="btn" id="logCloseBtn" type="button">CLOSE</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: AGENT BLUEPRINT (নকশা) -->
+  <div class="overlay" id="blueprintOverlay" hidden>
+    <div class="modal wide-modal">
+      <div class="modal-head">
+        <h3>AGENT BLUEPRINT • নকশা ও কাজ ভাগ</h3>
+        <button class="btn ghost small-btn" id="blueprintCloseBtn" type="button">✕ CLOSE</button>
+      </div>
+      <p style="margin-bottom: 10px;">মূল এজেন্ট (NEXUS-PLANNER) প্রথমে নকশা বানিয়ে কাজগুলো সহকারী এজেন্টদের মধ্যে ভাগ করে দেয় — তারপর এক এক করে সবাই কাজ শেষ করে জমা দেয়। মাঝপথে কিছু জিজ্ঞাসা থাকলে OMNI আপনাকে জিজ্ঞাসা করবে।</p>
+      <div id="blueprintGoal" class="bp-goal">কোনো কাজ চলছে না।</div>
+      <div id="blueprintList" class="bp-list"></div>
+      <div id="blueprintQueue" class="meta-line" hidden></div>
+      <div class="row" style="margin-top: 14px;">
+        <button class="btn" id="blueprintCloseBtn2" type="button">CLOSE</button>
       </div>
     </div>
   </div>

@@ -161,6 +161,16 @@ fun defaultAgentSquadStates(): List<AgentSubAgentStatus> = listOf(
     ),
 )
 
+/** One line of the agent blueprint (নকশা): a step assigned to a specialist assistant. */
+data class BlueprintStep(
+    val agent: AgentSubAgentId,
+    val task: String,
+    val status: String = "PENDING", // PENDING | ACTIVE | DONE
+)
+
+/** How a mid-task instruction from Sir should be handled while work is running. */
+enum class SteerIntent { STOP, ADD, REPLACE, NOTE }
+
 data class OmniRuntimeStatus(
     val isServiceRunning: Boolean = false,
     val isMicMuted: Boolean = false,
@@ -179,6 +189,13 @@ data class OmniRuntimeStatus(
     val cameraOpenRequestSeq: Long = 0L,
     val isAgentTaskExecuting: Boolean = false,
     val agentSquadStates: List<AgentSubAgentStatus> = defaultAgentSquadStates(),
+    /** Live feed for the floating mini HUD: what OMNI is doing right now. */
+    val liveActivityText: String = "",
+    /** Current agent blueprint (নকশা) steps and the goal they belong to. */
+    val blueprintGoal: String = "",
+    val blueprintSteps: List<BlueprintStep> = emptyList(),
+    /** Goals Sir queued mid-task with "এটাও করো" — run after the current one. */
+    val queuedGoals: List<String> = emptyList(),
 )
 
 object OmniRuntimeState {
@@ -384,6 +401,125 @@ object OmniRuntimeState {
                 },
             )
         }
+    }
+
+    fun setLiveActivity(text: String) {
+        _status.update { it.copy(liveActivityText = text.take(160)) }
+    }
+
+    fun enqueueGoalDisplay(text: String) {
+        _status.update { it.copy(queuedGoals = (it.queuedGoals + text.take(80)).takeLast(5)) }
+    }
+
+    fun dequeueGoalDisplay(text: String) {
+        _status.update { current ->
+            val rest = current.queuedGoals.toMutableList()
+            val idx = rest.indexOf(text.take(80))
+            if (idx >= 0) rest.removeAt(idx)
+            current.copy(queuedGoals = rest)
+        }
+    }
+
+    fun clearQueuedGoalDisplays() {
+        _status.update { it.copy(queuedGoals = emptyList()) }
+    }
+
+    /**
+     * Build the blueprint (নকশা) for a goal: the main agent (NEXUS-PLANNER) divides
+     * the work, SPECTRA-VISION finds things, EXECUTOR-BOT does the hands-on steps,
+     * GUARDIAN-CORE guards every step. Deterministic — no extra API call.
+     */
+    fun buildBlueprintSteps(goal: String, isAgentMode: Boolean): List<BlueprintStep> {
+        val low = goal.lowercase()
+        val steps = mutableListOf(
+            BlueprintStep(AgentSubAgentId.NEXUS_PLANNER, "নকশা তৈরি ও কাজ ভাগ: ${goal.take(50)}")
+        )
+        if (isAgentMode) {
+            steps += BlueprintStep(AgentSubAgentId.GUARDIAN_CORE, "নিরাপত্তা পরিকল্পনা (সব ধাপে নজর)")
+        }
+        val wantsOpen = listOf("খোল", "open", "চালু", "launch", "visit").any { low.contains(it) }
+        val wantsClick = listOf("ক্লিক", "click", "ট্যাপ", "tap").any { low.contains(it) }
+        val wantsSearch = listOf("সার্চ", "search", "খোঁজ", "find", "দেখাও").any { low.contains(it) }
+        val wantsType = listOf("লিখ", "type", "write", "পাঠা", "send", "মেসেজ", "message", "বার্তা").any { low.contains(it) }
+        if (wantsOpen) steps += BlueprintStep(AgentSubAgentId.EXECUTOR_BOT, "অ্যাপ/পেজ খোলা")
+        steps += BlueprintStep(AgentSubAgentId.SPECTRA_VISION, "স্ক্রিন দেখে সঠিক জায়গা চেনা")
+        var didHandsOn = wantsOpen
+        if (wantsClick) {
+            steps += BlueprintStep(AgentSubAgentId.EXECUTOR_BOT, "নাম/বাটনে ট্যাপ করে এগিয়ে যাওয়া")
+            didHandsOn = true
+        }
+        if (wantsSearch) {
+            steps += BlueprintStep(AgentSubAgentId.EXECUTOR_BOT, "সার্চ করে ফলাফল আনা")
+            didHandsOn = true
+        }
+        if (wantsType) {
+            steps += BlueprintStep(AgentSubAgentId.EXECUTOR_BOT, "একবার লিখে পাঠানো (COUNT RULE)")
+            didHandsOn = true
+        }
+        if (!didHandsOn) steps += BlueprintStep(AgentSubAgentId.EXECUTOR_BOT, "কাজটি করা")
+        steps += BlueprintStep(AgentSubAgentId.SPECTRA_VISION, "ফলাফল যাচাই করা")
+        return steps
+    }
+
+    fun setBlueprint(goal: String, isAgentMode: Boolean) {
+        val steps = buildBlueprintSteps(goal, isAgentMode)
+        _status.update { it.copy(blueprintGoal = goal, blueprintSteps = steps) }
+        appendSystemLog(
+            "BLUEPRINT",
+            steps.joinToString(" | ") { "${it.agent.name}: ${it.task}" }.take(300)
+        )
+        setLiveActivity("নকশা তৈরি — কাজ শুরু: ${goal.take(70)}")
+    }
+
+    fun updateBlueprintProgress(doneSteps: Int, totalSteps: Int) {
+        _status.update { current ->
+            val steps = current.blueprintSteps
+            if (steps.isEmpty() || totalSteps <= 0) return@update current
+            val idx = ((doneSteps.coerceIn(0, totalSteps) * steps.size) / totalSteps)
+                .coerceIn(0, steps.size - 1)
+            current.copy(
+                blueprintSteps = steps.mapIndexed { i, s ->
+                    s.copy(status = when {
+                        i < idx -> "DONE"
+                        i == idx -> "ACTIVE"
+                        else -> "PENDING"
+                    })
+                }
+            )
+        }
+    }
+
+    fun completeBlueprint() {
+        _status.update { current ->
+            current.copy(blueprintSteps = current.blueprintSteps.map { it.copy(status = "DONE") })
+        }
+    }
+
+    /**
+     * Classify Sir's mid-task words while a goal is running:
+     * STOP = end now, ADD = queue after current ("এটাও করো"), REPLACE = drop
+     * current and do this instead, NOTE = question/short answer for the loop.
+     */
+    fun classifySteer(text: String): SteerIntent {
+        val low = text.trim().lowercase()
+        if (low.isEmpty()) return SteerIntent.NOTE
+        if (isAgentStopOverrideCommand(text)) return SteerIntent.STOP
+        val addCues = listOf(
+            "এটাও করো", "এটাও", "সাথে এটাও", "আর এটাও", "ওইটাও করো", "পাশাপাশি",
+            "একই সাথে", "একসাথে", "করতে থাকো", "চালিয়ে যাও", "চালিয়ে যাও", "কাজটা চলুক",
+            "also", "in addition", "meanwhile", "keep going and", "and also",
+        )
+        if (addCues.any { low.contains(it) }) return SteerIntent.ADD
+        val replaceCues = listOf(
+            "এটা ছেড়ে", "এটা ছেড়ে", "এটা বাদ", "বরং", "তার বদলে", "এর বদলে",
+            "instead", "rather", "leave that", "skip that", "forget that",
+        )
+        if (replaceCues.any { low.contains(it) }) return SteerIntent.REPLACE
+        val short = low.trimEnd('?', '।', '.', '!')
+        if (short in listOf("হ্যাঁ", "হুম", "না", "yes", "ok", "okay", "no")) return SteerIntent.NOTE
+        val noteStarts = listOf("কী", "কেন", "কখন", "কোথায়", "কীভাবে", "কেমন", "কতদূর", "what", "why", "when", "where", "how", "which")
+        if (low.endsWith("?") || noteStarts.any { low.startsWith(it) }) return SteerIntent.NOTE
+        return SteerIntent.REPLACE
     }
 
     fun detectCameraSwitchIntent(text: String): Boolean? {

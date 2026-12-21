@@ -290,6 +290,28 @@ body.is-remote .mobile-only-msg{display:block!important}
 .mini-sq-st{padding:1px 6px;border-radius:999px;font-size:9px;border:1px solid var(--line);color:var(--t3)}
 .mini-sq-st.on{color:var(--ok);border-color:rgba(0,230,118,0.4)}
 .mini-sq-st.busy{color:var(--warn);border-color:rgba(255,179,0,0.5)}
+.float-live{color:var(--t2);font-family:"JetBrains Mono";font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0}
+.float-drag{min-width:0}
+.mini-blueprint{display:flex;flex-direction:column;gap:4px;margin-top:7px;border-top:1px dashed var(--line);padding-top:7px}
+.bp-mini-row{display:flex;align-items:center;gap:6px;font-size:10px;color:var(--t2);min-width:0}
+.bp-mini-row .bp-dot{width:7px;height:7px;border-radius:50%;background:var(--t3);flex:none}
+.bp-mini-row.active{color:var(--p)}
+.bp-mini-row.active .bp-dot{background:var(--warn);box-shadow:0 0 8px var(--warn);animation:mic-breathe 1s infinite}
+.bp-mini-row.done{color:var(--t3)}
+.bp-mini-row.done .bp-dot{background:var(--ok)}
+.bp-mini-row b{color:var(--t1);font-weight:600;flex:none}
+.bp-mini-row span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bp-goal{font-size:13.5px;color:var(--t1);background:var(--elev);border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-bottom:10px;word-break:break-word}
+.bp-list{display:flex;flex-direction:column;gap:8px;max-height:46vh;overflow-y:auto}
+.bp-step{display:flex;align-items:center;gap:10px;background:var(--elev);border:1px solid var(--line);border-radius:12px;padding:9px 12px;font-size:13px;color:var(--t2)}
+.bp-step .bp-agent{font-family:Orbitron;font-size:9.5px;font-weight:700;letter-spacing:.06em;color:var(--p);border:1px solid rgba(0,229,255,.4);border-radius:999px;padding:2px 8px;white-space:nowrap}
+.bp-step .bp-task{flex:1;min-width:0;color:var(--t1)}
+.bp-step .bp-st{font-family:"JetBrains Mono";font-size:9px;padding:1px 7px;border-radius:999px;border:1px solid var(--line);text-transform:uppercase;white-space:nowrap}
+.bp-step.active{border-color:rgba(255,179,0,.6)}
+.bp-step.active .bp-st{color:var(--warn);border-color:rgba(255,179,0,.5)}
+.bp-step.done{opacity:.65}
+.bp-step.done .bp-st{color:var(--ok);border-color:rgba(0,230,118,.4)}
+.bp-step .bp-connector{color:var(--p);font-weight:700}
 
 /* CHAT MODAL */
 .chat-modal{width:100%;max-width:720px;height:82vh;display:flex;flex-direction:column;padding:18px}

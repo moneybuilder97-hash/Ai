@@ -24,3 +24,4 @@ pc/.omni_profile/
 __pycache__/
 *.pyc
 pc/bin/cloudflared*
+pc/omni_live_status.json

@@ -49,6 +49,8 @@ class FakeGemini(BaseHTTPRequestHandler):
             self.wfile.write(out)
             return
         act = SCRIPT.pop(0) if SCRIPT and "system_instruction" in body else {"action": "DONE", "reply": "ok"}
+        if isinstance(act, dict) and "_delay" in act:  # simulate a slow in-flight model call
+            time.sleep(float(act.pop("_delay")))
         out = json.dumps({"candidates": [{"content": {"parts": [{"text": json.dumps(act)}]}}]}).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(out)))
@@ -315,6 +317,81 @@ class TestPromptsAndSpeed(Base):
         self.assertFalse(agent.is_send_action({"action": "TYPE", "submit": False}))
         self.assertTrue(agent.is_send_action({"action": "KEY", "keys": "enter"}, prev_kind="TYPE"))
         self.assertFalse(agent.is_send_action({"action": "KEY", "keys": "enter"}, prev_kind="OPEN_APP"))
+
+    def test_blueprint_and_steer_classification(self):
+        bp = agent.build_blueprint("WhatsApp খোলো, রহিমকে মেসেজ পাঠাও", "AGENT")
+        agents = [s["agent"] for s in bp["steps"]]
+        self.assertEqual(agents[0], "NEXUS_PLANNER")          # main agent makes the নকশা
+        self.assertIn("EXECUTOR_BOT", agents)                  # assistants do the steps
+        self.assertIn("SPECTRA_VISION", agents)
+        self.assertIn("GUARDIAN_CORE", agents)
+        self.assertTrue(any("খোলা" in s["task"] for s in bp["steps"]))
+        self.assertTrue(any("পাঠানো" in s["task"] for s in bp["steps"]))
+        # Mid-task steering classification (Sir speaking while work runs)
+        self.assertEqual(agent.classify_steer("এখন থামো"), "stop")
+        self.assertEqual(agent.classify_steer("কাজটা করতে থাকো, এটাও করো নতুনটা"), "add")
+        self.assertEqual(agent.classify_steer("এটা ছেড়ে অন্য কাজটা করো"), "replace")
+        self.assertEqual(agent.classify_steer("কতদূর হলো কাজটা?"), "note")
+        self.assertEqual(agent.classify_steer("YouTube খোলো"), "replace")  # new command while busy
+
+    def test_midtask_stop_by_voice_text(self):
+        SCRIPT[:] = [{"action": "WAIT", "seconds": 2}, {"action": "DONE", "reply": "পুরোনো উত্তর STOPTEST"}]
+        self.call("/api/command", {"text": "কাজ শুরু করো STOPTEST", "mode": "AGENT"})
+        time.sleep(0.4)
+        code, r = self.call("/api/command", {"text": "এখন থামো", "mode": "AGENT"})
+        self.assertEqual(r.get("action"), "stopped", r)
+        self.wait_idle(8)
+        texts = [c["text"] for c in STATE.chat]
+        self.assertTrue(any("থামি" in t for t in texts[-2:]), texts[-2:])
+        self.assertFalse(any("STOPTEST" in t and "উত্তর" in t for t in texts))
+
+    def test_midtask_add_queues_second_goal(self):
+        SCRIPT[:] = [
+            {"action": "WAIT", "seconds": 2},
+            {"action": "DONE", "reply": "প্রথম কাজ শেষ QUEUE1"},
+            {"action": "DONE", "reply": "দ্বিতীয় কাজ শেষ QUEUE2"},
+        ]
+        self.call("/api/command", {"text": "প্রথম কাজটা শুরু করো", "mode": "AGENT"})
+        time.sleep(0.4)
+        code, r = self.call("/api/command", {"text": "এ কাজটা করতে থাকো, এটাও করো দ্বিতীয় কাজ", "mode": "AGENT"})
+        self.assertEqual(r.get("action"), "queued", r)
+        self.wait_idle(10)
+        texts = [c["text"] for c in STATE.chat]
+        self.assertTrue(any("QUEUE1" in t for t in texts), texts[-3:])
+        self.assertTrue(any("QUEUE2" in t for t in texts), texts[-3:])
+
+    def test_midtask_replace_starts_new_goal(self):
+        # First model call is SLOW (in-flight) and would answer the OLD goal;
+        # Sir's mid-task replacement must discard that stale answer entirely.
+        SCRIPT[:] = [
+            {"action": "DONE", "reply": "পুরোনো কাজের উত্তর REPLACEDOLD", "_delay": 1.2},
+            {"action": "DONE", "reply": "নতুন কাজের উত্তর REPLACEDNEW"},
+        ]
+        self.call("/api/command", {"text": "পুরোনো কাজটা শুরু করো", "mode": "AGENT"})
+        time.sleep(0.4)
+        code, r = self.call("/api/command", {"text": "এটা ছেড়ে নতুন কাজটা করো", "mode": "AGENT"})
+        self.assertEqual(r.get("action"), "replacing", r)
+        self.wait_idle(10)
+        texts = [c["text"] for c in STATE.chat]
+        self.assertTrue(any("REPLACEDNEW" in t for t in texts), texts[-3:])
+        self.assertFalse(any("REPLACEDOLD" in t for t in texts))
+
+    def test_ask_user_midtask_answer(self):
+        SCRIPT[:] = [
+            {"action": "ASK_USER", "question": "কোন contact-কে মেসেজ পাঠাবো Sir?"},
+            {"action": "DONE", "reply": "রহিমকে পাঠিয়ে দিয়েছি ASKTEST"},
+        ]
+        self.call("/api/command", {"text": "মেসেজ পাঠাও", "mode": "AGENT"})
+        end = time.time() + 5
+        while time.time() < end and not STATE.ask_pending:
+            time.sleep(0.05)
+        self.assertTrue(STATE.ask_pending, "OMNI did not ask its mid-task question")
+        code, r = self.call("/api/command", {"text": "রহিম", "mode": "AGENT"})
+        self.assertEqual(r.get("action"), "answered", r)
+        self.wait_idle(8)
+        self.assertTrue(any("ASKTEST" in c["text"] for c in STATE.chat))
+        prompts = [b["contents"][0]["parts"][0].get("text", "") for b in SEEN if b.get("contents")]
+        self.assertTrue(any("ANSWER: রহিম" in p for p in prompts), "Sir's answer never reached the loop")
 
     def test_agent_bad_key_asks_for_new_key(self):
         original = config.api_key()

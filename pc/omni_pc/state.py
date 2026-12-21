@@ -1,7 +1,9 @@
 """Runtime state + tiny event bus."""
 from __future__ import annotations
 
+import copy
 import json
+import pathlib
 import queue
 import threading
 import time
@@ -36,6 +38,14 @@ class RuntimeState:
         self.logs: deque = deque(maxlen=200)
         self.chat: deque = deque(maxlen=60)
         self.approvals: dict[str, dict] = {}
+        # Agent-mode blueprint (নকশা): goal broken into specialist-assigned steps.
+        self.blueprint: dict = {"goal": "", "mode": "", "status": "idle", "steps": [], "current": 0}
+        # Goals Sir added mid-task ("এটাও করো") — run after the current one.
+        self.work_queue: list[str] = []
+        # What OMNI is doing right now — shown in the mini/float window.
+        self.live_activity: dict = {"text": "Standby", "window": "", "step": 0, "action": ""}
+        # A clarifying question OMNI asked mid-task and is waiting on.
+        self.ask_pending: dict | None = None
 
     def snapshot(self) -> dict:
         with self._lock:
@@ -52,6 +62,10 @@ class RuntimeState:
                 "chat": list(self.chat),
                 "logs": list(self.logs)[-60:],
                 "approvals": list(self.approvals.values()),
+                "blueprint": copy.deepcopy(self.blueprint),
+                "work_queue": list(self.work_queue),
+                "live_activity": dict(self.live_activity),
+                "ask_pending": copy.deepcopy(self.ask_pending),
             }
 
     def subscribe(self) -> queue.Queue:
@@ -105,6 +119,54 @@ class RuntimeState:
             for a in self.squad:
                 a["status"] = "ACTIVE" if a["id"] == "GUARDIAN_CORE" else "STANDBY"
         self.publish("squad", {"squad": self.squad})
+
+    def set_blueprint(self, blueprint: dict) -> None:
+        with self._lock:
+            self.blueprint = copy.deepcopy(blueprint or {})
+        self.publish("blueprint", {"blueprint": self.blueprint, "queue": list(self.work_queue)})
+
+    def set_work_queue(self, items: list) -> None:
+        with self._lock:
+            self.work_queue = list(items or [])
+        self.publish("queue", {"queue": list(self.work_queue)})
+        self._write_live_status_file()
+
+    def set_live_activity(self, text: str, window: str = "", step: int = 0, action: str = "") -> None:
+        with self._lock:
+            self.live_activity = {
+                "text": str(text or "")[:160],
+                "window": str(window or "")[:80],
+                "step": int(step or 0),
+                "action": str(action or "")[:40],
+            }
+        self.publish("live", dict(self.live_activity))
+        self._write_live_status_file()
+
+    def set_ask_pending(self, payload: dict | None) -> None:
+        with self._lock:
+            self.ask_pending = copy.deepcopy(payload)
+        if payload:
+            self.publish("ask_user", dict(payload))
+        else:
+            self.publish("ask_done", {})
+
+    def _write_live_status_file(self) -> None:
+        """Tiny status file the standalone mini screen-float window polls, so it can
+        show 'what OMNI is doing right now' next to the live screen picture."""
+        try:
+            path = pathlib.Path(__file__).resolve().parent.parent / "omni_live_status.json"
+            with self._lock:
+                data = {
+                    "text": self.live_activity.get("text", ""),
+                    "window": self.live_activity.get("window", ""),
+                    "step": self.live_activity.get("step", 0),
+                    "action": self.live_activity.get("action", ""),
+                    "goal": (self.blueprint or {}).get("goal", ""),
+                    "queue": list(self.work_queue),
+                }
+            path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            pass
 
     def log(self, tag: str, text: str) -> None:
         entry = {"t": time.strftime("%H:%M:%S"), "tag": tag, "text": text}

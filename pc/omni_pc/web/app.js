@@ -69,6 +69,15 @@
   const cardTelemetry = document.getElementById("cardTelemetry");
   const cardSquad = document.getElementById("cardSquad");
   const squadContainer = document.getElementById("squad");
+  const floatLive = document.getElementById("floatLive");
+  const blueprintMini = document.getElementById("blueprintMini");
+  const queueLine = document.getElementById("queueLine");
+  const blueprintOverlay = document.getElementById("blueprintOverlay");
+  const blueprintList = document.getElementById("blueprintList");
+  const blueprintGoal = document.getElementById("blueprintGoal");
+  const blueprintQueue = document.getElementById("blueprintQueue");
+  const screenShareActivity = document.getElementById("screenShareActivity");
+  let lastLiveText = "";
 
   // Modals
   const chatOverlay = document.getElementById("chatOverlay");
@@ -1218,7 +1227,7 @@
       const tick = () => {
         if (!continuousMicMode || !bargeAnalyser) { bargeRaf = null; return; }
         const now = performance.now();
-        const canInterrupt = (isSpeakingAudio || isBusy) && approveOverlay.hidden && settingOverlay.hidden && soulOverlay.hidden && memoryOverlay.hidden && logOverlay.hidden && cameraOverlay.hidden && screenShareOverlay.hidden && pinOverlay.hidden && (now - speakingStartedAt > 450) && (now - lastBargeTriggerAt > 1200);
+        const canInterrupt = (isSpeakingAudio || isBusy) && settingOverlay.hidden && soulOverlay.hidden && memoryOverlay.hidden && logOverlay.hidden && cameraOverlay.hidden && pinOverlay.hidden && (now - speakingStartedAt > 450) && (now - lastBargeTriggerAt > 1200);
         if (canInterrupt) {
           bargeAnalyser.getByteTimeDomainData(bargeData);
           let sumSq = 0;
@@ -1245,8 +1254,11 @@
   }
 
   function triggerBargeInInterrupt() {
-    const wasBusy = isBusy; stopSpeaking(); JarvisSfx.playMicWake();
-    if (wasBusy) { isBusy = false; fetch("/api/stop", { method: "POST", headers: getHeaders(true) }).catch(() => {}); }
+    // Sir is speaking over OMNI: cut the voice at once and LISTEN to his actual
+    // words — the server classifies them (থামো = stop now / new command = replace /
+    // এটাও করো = queue / answer = continue). A loud noise alone must NOT kill
+    // the running task, and his words must never be thrown away.
+    stopSpeaking(); JarvisSfx.playMicWake();
     pill.className = "pill LISTENING"; pillText.textContent = "Listening...";
     updateMicUi(); scheduleMicRestart(80);
   }
@@ -1275,7 +1287,11 @@
   }
 
   function canResumeListening() {
-    return continuousMicMode && recognition && !isListening && !isBusy && !isSpeakingAudio && approveOverlay.hidden && settingOverlay.hidden && soulOverlay.hidden && memoryOverlay.hidden && logOverlay.hidden && cameraOverlay.hidden && screenShareOverlay.hidden && pinOverlay.hidden;
+    // Mic stays available WHILE a task runs (and while the approval prompt,
+    // blueprint or screen-share view is open) so Sir can STEER mid-task by
+    // voice: থামো / এটা ছেড়ে ওটা করো / এটাও করো / উত্তর. It only yields while
+    // OMNI's own voice is playing (isSpeakingAudio) or a settings modal is open.
+    return continuousMicMode && recognition && !isListening && !isSpeakingAudio && settingOverlay.hidden && soulOverlay.hidden && memoryOverlay.hidden && logOverlay.hidden && cameraOverlay.hidden && pinOverlay.hidden;
   }
 
   function startListeningOnce() {
@@ -1585,10 +1601,18 @@
     input.value = "";
     JarvisSfx.playScanPulse();
     appendChat("user", text);
-    // Instant acknowledgement on screen — no waiting for the server round-trip.
-    pill.className = "pill THINKING"; pillText.textContent = "শুনেছি — কাজ শুরু করছি…";
-    transcriptOmni.textContent = "শুনেছি Mubarak Sir, এখনই কাজ শুরু করছি…";
-    isBusy = true; pauseListeningForSystem();
+    // While a task is running, Sir's words STEER it (stop / replace / queue /
+    // answer) — never reject them as "busy". The server classifies instantly.
+    const wasBusy = isBusy;
+    if (wasBusy) {
+      pill.className = "pill THINKING"; pillText.textContent = "শুনেছি Sir — কাজ থামানো/যোগ করা হচ্ছে…";
+      transcriptOmni.textContent = "Mubarak Sir, শুনেছি — এখনই দেখছি।";
+    } else {
+      // Instant acknowledgement on screen — no waiting for the server round-trip.
+      pill.className = "pill THINKING"; pillText.textContent = "শুনেছি — কাজ শুরু করছি…";
+      transcriptOmni.textContent = "শুনেছি Mubarak Sir, এখনই কাজ শুরু করছি…";
+      isBusy = true; pauseListeningForSystem();
+    }
 
     try {
       await ensureToken();
@@ -1600,10 +1624,30 @@
         isBusy = false;
         if (isRemote) { localStorage.removeItem("omni_remote_token"); token = ""; pinOverlay.hidden = false; }
         else { token = ""; await ensureToken(); showToast("সেশন রিনিউ হয়েছে।"); scheduleMicRestart(250); }
-      } else if (!data.ok && data.busy) { showToast("OMNI কাজ করছে — Stop চাপুন।"); }
-      else if (!data.ok) { isBusy = false; scheduleMicRestart(250); }
+      } else if (data.action === "started") {
+        if (floatLive) floatLive.textContent = "▶ " + text;
+      } else if (data.action === "stopped") {
+        showToast("ঠিক আছে Sir, কাজ থামিয়ে দিলাম।");
+        isBusy = false; stopBtn.hidden = true; sendBtn.hidden = false;
+      } else if (data.action === "replacing") {
+        showToast("আগের কাজ ছেড়ে নতুন কাজ শুরু হচ্ছে Sir…");
+        transcriptOmni.textContent = "ঠিক আছে Sir, নতুন কাজটাই করছি।";
+      } else if (data.action === "queued") {
+        showToast("কিউতে যোগ হয়েছে — চলমান কাজ শেষে এটাও হবে, Sir।");
+        transcriptOmni.textContent = "ঠিক আছে Sir, এই কাজটাও কিউতে রাখলাম।";
+      } else if (data.action === "answered") {
+        showToast("উত্তর পৌঁছে গেছে — OMNI এগিয়ে যাচ্ছে।");
+      } else if (data.action === "noted") {
+        pillText.textContent = "শুনেছি Sir…";
+      } else if (wasBusy) {
+        showToast("শুনেছি Sir — OMNI কাজের মাঝেই সামলাচ্ছে।");
+      }
+      if (!data.ok && !wasBusy) { isBusy = false; scheduleMicRestart(250); }
+      // Keep the mic available for the next mid-task instruction/answer.
+      if (continuousMicMode && !isSpeakingAudio) scheduleMicRestart(900);
     } catch (_) {
-      isBusy = false; appendChat("omni", "সার্ভার সংযোগ বিচ্ছিন্ন।"); scheduleMicRestart(500);
+      if (!wasBusy) { isBusy = false; scheduleMicRestart(250); }
+      appendChat("omni", "সার্ভার সংযোগ বিচ্ছিন্ন।"); scheduleMicRestart(500);
     }
   });
 
@@ -1663,7 +1707,10 @@
       if (continuousMicMode) commitSpeech();
       else { clearTimeout(speechTimer); speechText = ""; sessionFinalText = ""; suppressNextCommit = false; }
       updateMicUi();
-      if (!isBusy && !isSpeakingAudio) { pill.className = "pill WAKE"; pillText.textContent = "Standby"; if (continuousMicMode) scheduleMicRestart(60); }
+      // Keep listening even WHILE a task runs, so Sir can steer mid-task
+      // (থামো / নতুন কাজ / এটাও করো / উত্তর) — only OMNI's own voice pauses it.
+      if (continuousMicMode && !isSpeakingAudio) scheduleMicRestart(120);
+      else if (!isBusy && !isSpeakingAudio) { pill.className = "pill WAKE"; pillText.textContent = "Standby"; }
     };
   }
 
@@ -1741,6 +1788,73 @@
     });
   }
 
+  const BP_AGENT_SHORT = { NEXUS_PLANNER: "MAIN", SPECTRA_VISION: "VISION", EXECUTOR_BOT: "EXECUTOR", GUARDIAN_CORE: "GUARDIAN" };
+  function renderBlueprint(bp, queue) {
+    const steps = (bp && bp.steps) || [];
+    if (blueprintMini) {
+      blueprintMini.innerHTML = "";
+      steps.slice(0, 5).forEach((s) => {
+        const row = document.createElement("div");
+        row.className = "bp-mini-row " + (s.status || "");
+        row.innerHTML = `<span class="bp-dot"></span><b>${escapeHtml(BP_AGENT_SHORT[s.agent] || s.agent || "")}</b><span>${escapeHtml(s.task || "")}</span>`;
+        blueprintMini.appendChild(row);
+      });
+    }
+    if (blueprintGoal) {
+      blueprintGoal.textContent = bp && bp.goal
+        ? `লক্ষ্য: ${bp.goal}  •  অবস্থা: ${bp.status || "working"}`
+        : "কোনো কাজ চলছে না।";
+    }
+    if (blueprintList) {
+      blueprintList.innerHTML = "";
+      if (!steps.length) {
+        const empty = document.createElement("div"); empty.className = "bp-step";
+        empty.textContent = "নকশা এখনো তৈরি হয়নি — Agent Mode-এ কাজ দিলেই এখানে ভাগ করে দেখা যাবে।";
+        blueprintList.appendChild(empty);
+      }
+      steps.forEach((s, i) => {
+        const row = document.createElement("div");
+        row.className = "bp-step " + (s.status || "");
+        row.innerHTML = `<span class="bp-connector">${i + 1}.</span><span class="bp-agent">${escapeHtml(s.agent || "")}</span><span class="bp-task">${escapeHtml(s.task || "")}</span><span class="bp-st">${escapeHtml(s.status || "")}</span>`;
+        blueprintList.appendChild(row);
+      });
+    }
+    renderQueue(queue);
+  }
+
+  function renderQueue(queue) {
+    const items = Array.isArray(queue) ? queue : [];
+    const label = items.length ? `⏳ কিউতে বাকি: ${items.join(" • ")}` : "";
+    if (queueLine) { queueLine.hidden = !items.length; queueLine.textContent = label; }
+    if (blueprintQueue) { blueprintQueue.hidden = !items.length; blueprintQueue.textContent = label; }
+  }
+
+  function renderLive(d) {
+    if (!d || !d.text) return;
+    lastLiveText = d.text;
+    const full = "▶ " + d.text + (d.window ? `  •  ${d.window}` : "");
+    if (floatLive) floatLive.textContent = full;
+    if (screenShareActivity) screenShareActivity.textContent = full;
+    if (isBusy && pillText) pillText.textContent = d.text;
+  }
+
+  function showAskUser(d) {
+    const q = (d && d.question) || "";
+    if (!q) return;
+    appendChat("omni", q);
+    transcriptOmni.textContent = q;
+    showToast("OMNI জিজ্ঞাসা করছে — উত্তর বলুন বা লিখুন, Sir।");
+    pill.className = "pill THINKING"; pillText.textContent = "Sir-এর উত্তর অপেক্ষায়…";
+    if (chatOverlay.hidden) { chatOverlay.hidden = false; }
+    if (input) input.placeholder = "OMNI-কে উত্তর দিন, Sir…";
+  }
+
+  if (cardSquad) cardSquad.addEventListener("click", () => { JarvisSfx.playClickBlip(); if (blueprintOverlay) blueprintOverlay.hidden = false; });
+  const blueprintCloseBtn = document.getElementById("blueprintCloseBtn");
+  const blueprintCloseBtn2 = document.getElementById("blueprintCloseBtn2");
+  if (blueprintCloseBtn) blueprintCloseBtn.addEventListener("click", () => { JarvisSfx.playClickBlip(); blueprintOverlay.hidden = true; });
+  if (blueprintCloseBtn2) blueprintCloseBtn2.addEventListener("click", () => { JarvisSfx.playClickBlip(); blueprintOverlay.hidden = true; });
+
   function playSfxForLog(entry) {
     if (!entry || isVoiceMuted) return;
     const tag = String(entry.tag || "").toUpperCase();
@@ -1782,8 +1896,11 @@
           if (d.model) currentTtsModel = d.model;
           if (d.voice) { currentTtsVoice = d.voice; if (voiceBadge) voiceBadge.textContent = `🎙️ ${currentTtsVoice}`; }
         } else if (ev === "busy") {
-          isBusy = Boolean(d.busy); stopBtn.hidden = !isBusy; sendBtn.hidden = isBusy;
-          if (isBusy) pauseListeningForSystem(); else if (!isSpeakingAudio) scheduleMicRestart(220);
+          isBusy = Boolean(d.busy); stopBtn.hidden = !isBusy; sendBtn.hidden = false; // send stays visible: mid-task steering goes through it too
+          // While busy the mic STAYS on (unless OMNI is speaking) so Sir can
+          // steer mid-task by voice; when idle, resume listening as before.
+          if (isBusy) { if (!isSpeakingAudio && continuousMicMode) scheduleMicRestart(250); }
+          else { if (floatLive && !lastLiveText) floatLive.textContent = "Standby"; if (!isSpeakingAudio) scheduleMicRestart(220); }
         } else if (ev === "chat_audio") {
           pendingVoice.delete(d.id);
           if (d.audio_id) {
@@ -1805,6 +1922,16 @@
           } else { appendChat(d.role, d.text, d.t); }
         } else if (ev === "log") { appendLog(d, true); }
         else if (ev === "squad") { renderSquad(d.squad); }
+        else if (ev === "blueprint") { renderBlueprint(d.blueprint, d.queue); }
+        else if (ev === "queue") { renderQueue(d.queue); }
+        else if (ev === "live") { renderLive(d); }
+        else if (ev === "steer") {
+          const msg = { stopped: "কাজ থামিয়ে দিলাম, Sir।", replacing: "আগের কাজ ছেড়ে নতুন কাজ শুরু করছি, Sir…", queued: "এই কাজটাও কিউতে রাখলাম, Sir।", noted: "শুনেছি Sir।", approval_answer: "অনুমতির উত্তর পেয়েছি, Sir।", question_answer: "উত্তর পেয়েছি — এগিয়ে যাচ্ছি, Sir।" }[d.kind] || "";
+          if (msg) { showToast(msg); transcriptOmni.textContent = msg; }
+          if (floatLive && d.text) floatLive.textContent = "▶ " + d.text;
+        }
+        else if (ev === "ask_user") { showAskUser(d); }
+        else if (ev === "ask_done") { if (input) input.placeholder = "Command OMNI PC (মুখে বলুন বা লিখুন)..."; }
         else if (ev === "approval") { showApproval(d); }
         else if (ev === "approval_done") { approveOverlay.hidden = true; if (!isBusy && !isSpeakingAudio) scheduleMicRestart(200); }
         else if (ev === "need_key") { if (!isRemote) openSettingModal(); }
@@ -1835,8 +1962,10 @@
       if (!res.ok) return;
       const snap = await res.json();
       const newBusy = Boolean(snap.busy);
-      if (newBusy !== isBusy) { isBusy = newBusy; stopBtn.hidden = !isBusy; sendBtn.hidden = isBusy; }
+      if (newBusy !== isBusy) { isBusy = newBusy; stopBtn.hidden = !isBusy; sendBtn.hidden = false; }
       if (snap.squad) renderSquad(snap.squad);
+      if (snap.blueprint) renderBlueprint(snap.blueprint, snap.work_queue);
+      if (snap.live_activity) renderLive(snap.live_activity);
       if (Array.isArray(snap.chat)) {
         snap.chat.forEach((c) => {
           if (!seenChat.has(chatKey(c))) {
@@ -1863,8 +1992,11 @@
 
       isBusy = Boolean(snap.busy);
       pill.className = `pill ${snap.visual || "WAKE"}`; pillText.textContent = snap.note || "Standby";
-      stopBtn.hidden = !isBusy; sendBtn.hidden = isBusy;
+      stopBtn.hidden = !isBusy; sendBtn.hidden = false; // send stays visible: mid-task steering goes through it too
       renderModes(snap.modes, snap.mode); renderSquad(snap.squad);
+      if (snap.blueprint) renderBlueprint(snap.blueprint, snap.work_queue);
+      if (snap.live_activity) renderLive(snap.live_activity);
+      if (snap.ask_pending && snap.ask_pending.question) showAskUser(snap.ask_pending);
 
       chat.innerHTML = ""; renderedKeys.length = 0;
       if (snap.chat && snap.chat.length > 0) {

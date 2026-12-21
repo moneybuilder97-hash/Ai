@@ -34,6 +34,11 @@ class OmniAgentOrchestrator(
     @Volatile
     private var suppressAutoPauseOnCancel = false
 
+    // Mid-task steering: goals Sir queued with "এটাও করো" run after the current
+    // one; short notes/questions are injected into the running REST loop.
+    private val pendingGoals = java.util.ArrayDeque<String>()
+    private val steerNotes = mutableListOf<String>()
+
     fun isTaskRunning(): Boolean = activeTaskJob?.isActive == true
 
     fun cancelActiveTask(userOverrideReason: String? = null) {
@@ -61,10 +66,48 @@ class OmniAgentOrchestrator(
         includeDeviceContext: Boolean = true,
         isStartupGreeting: Boolean = false,
     ) {
+        // Mid-task steering: while a goal is running, Sir's words are classified
+        // instead of blindly cancelling everything.
+        if (isTaskRunning() && userSpeech.isNotBlank() && !isStartupGreeting) {
+            when (OmniRuntimeState.classifySteer(userSpeech)) {
+                SteerIntent.STOP -> {
+                    cancelActiveTask(userOverrideReason = "Sir মাঝপথে থামতে বলেছিলেন")
+                    synchronized(pendingGoals) { pendingGoals.clear() }
+                    OmniRuntimeState.clearQueuedGoalDisplays()
+                    OmniRuntimeState.updateLastReply("ঠিক আছে Mubarak Sir, থামিয়ে দিলাম।")
+                    OmniRuntimeState.setLiveActivity("Sir বলেছেন থামতে — কাজ থামিয়ে দেওয়া হয়েছে")
+                    return
+                }
+                SteerIntent.ADD -> {
+                    synchronized(pendingGoals) { pendingGoals.addLast(userSpeech) }
+                    OmniRuntimeState.enqueueGoalDisplay(userSpeech)
+                    OmniRuntimeState.updateVisualState(
+                        AgentVisualState.EXECUTING,
+                        "Queued: ${userSpeech.take(50)}"
+                    )
+                    OmniRuntimeState.setLiveActivity("Sir-এর পরের কাজ কিউতে রাখা হয়েছে: ${userSpeech.take(60)}")
+                    return
+                }
+                SteerIntent.NOTE -> {
+                    synchronized(steerNotes) { steerNotes.add(userSpeech) }
+                    OmniRuntimeState.setLiveActivity("Sir মাঝপথে বলেছেন: ${userSpeech.take(80)}")
+                    return
+                }
+                SteerIntent.REPLACE -> {
+                    // Drop the current goal (and its queue): the new command wins.
+                    synchronized(pendingGoals) { pendingGoals.clear() }
+                    OmniRuntimeState.clearQueuedGoalDisplays()
+                    OmniRuntimeState.setLiveActivity("Sir নতুন কাজ বলেছেন — আগেরটি ছেড়ে এটাতে যাচ্ছি: ${userSpeech.take(60)}")
+                }
+            }
+        }
         cancelActiveTask()
         suppressAutoPauseOnCancel = false
         val isAgentMode = configStore.current().appMode == OmniAppMode.AGENT && includeDeviceContext && !isStartupGreeting
         if (isAgentMode) {
+            // Blueprint phase: main agent divides the work among the specialist
+            // assistants first — visible live in the squad/HUD.
+            OmniRuntimeState.setBlueprint(userSpeech, isAgentMode = true)
             OmniRuntimeState.updateAgentSquadState(
                 activeAgent = AgentSubAgentId.NEXUS_PLANNER,
                 statusLabel = "PLANNING",
@@ -74,8 +117,23 @@ class OmniAgentOrchestrator(
         }
         activeTaskJob = scope.launch {
             try {
-                runRealtimeOrFallback(userSpeech, includeDeviceContext, isStartupGreeting)
+                var goalNow = userSpeech
+                var contextNow = includeDeviceContext
+                var greetingNow = isStartupGreeting
+                while (true) {
+                    runRealtimeOrFallback(goalNow, contextNow, greetingNow)
+                    // Sir queued more work mid-task ("এটাও করো"): run it next.
+                    val nextGoal = synchronized(pendingGoals) {
+                        if (pendingGoals.isEmpty()) null else pendingGoals.removeFirst()
+                    } ?: break
+                    OmniRuntimeState.dequeueGoalDisplay(nextGoal)
+                    OmniRuntimeState.setLiveActivity("কিউয়ের পরের কাজ শুরু: ${nextGoal.take(60)}")
+                    goalNow = nextGoal
+                    contextNow = true
+                    greetingNow = false
+                }
                 if (isAgentMode) {
+                    OmniRuntimeState.completeBlueprint()
                     OmniRuntimeState.resetAgentSquadToIdle("Awaiting Boss next command")
                 }
             } catch (_: CancellationException) {
@@ -215,6 +273,24 @@ class OmniAgentOrchestrator(
                 )
             }
 
+            // Sir's mid-task notes/questions arrive here, before the next decision.
+            val notesNow = synchronized(steerNotes) {
+                val drained = steerNotes.toList()
+                steerNotes.clear()
+                drained
+            }
+            for (note in notesNow) {
+                history.add(
+                    StepHistoryEntry(
+                        stepNumber = step,
+                        screenPackage = "mid-task",
+                        actionSummary = "SIR MID-TASK NOTE: $note",
+                        outcome = "NOTED",
+                    )
+                )
+                OmniRuntimeState.appendSystemLog("STEER", note.take(120))
+            }
+
             val snapshot = accessibility?.scanCurrentScreen()
             val result = restClient.decideNextAction(
                 apiKey = config.apiKey,
@@ -240,6 +316,8 @@ class OmniAgentOrchestrator(
                 OmniRuntimeState.updateLastReply(action.reply)
                 OmniRuntimeState.updateVisualState(AgentVisualState.WAKE, action.reply)
                 if (isAgentMode) {
+                    OmniRuntimeState.completeBlueprint()
+                    OmniRuntimeState.setLiveActivity("কাজ সম্পন্ন: ${action.reply.take(80)}")
                     repository.completeActiveCheckpoint()
                     OmniRuntimeState.resetAgentSquadToIdle("Completed or awaiting Boss")
                 }
@@ -293,6 +371,12 @@ class OmniAgentOrchestrator(
             }
 
             val outcome = executeAction(action, accessibility)
+            // Live mini-HUD feed: what is happening on screen, step by step.
+            OmniRuntimeState.setLiveActivity(
+                "Step $step: ${describeAction(action)} -> ${if (outcome) "SUCCESS" else "FAILED"}" +
+                    (snapshot?.packageName?.let { "  •  $it" } ?: "")
+            )
+            if (isAgentMode) OmniRuntimeState.updateBlueprintProgress(step, maxSteps)
             if (isSendType && outcome) sendCount++
             history.add(
                 StepHistoryEntry(

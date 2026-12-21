@@ -943,8 +943,17 @@ def make_handler(ctx: Ctx):
                 mode = data.get("mode")
                 if not text:
                     return self._json({"ok": False, "error": "empty"}, 400)
-                ok = ctx.orch.submit(text, mode if mode in MODES else None)
-                return self._json({"ok": ok, "busy": not ok})
+                # While a goal is running this STEERS it (stop/replace/queue/answer)
+                # instead of rejecting the command as busy.
+                res = ctx.orch.submit_rich(text, mode if mode in MODES else None)
+                return self._json({
+                    "ok": bool(res.get("ok")),
+                    "busy": STATE.busy,
+                    "action": res.get("action", ""),
+                    "kind": res.get("kind", ""),
+                    "position": res.get("position"),
+                    "queue": list(STATE.snapshot()["work_queue"]),
+                })
             if path == "/api/stop":
                 ctx.orch.stop()
                 return self._json({"ok": True})

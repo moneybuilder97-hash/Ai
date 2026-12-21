@@ -137,6 +137,7 @@ class OverlayService(private val context: Context) {
                         else -> "Standby"
                     },
                     colorTheme = effectiveTheme,
+                    liveActivityText = status.liveActivityText.ifBlank { status.currentStatusNote },
                     onDragBy = { dx, dy ->
                         val p = windowLayoutParams ?: return@FloatingVoiceHudContent
                         p.x += dx.roundToInt()
@@ -208,6 +209,7 @@ private fun FloatingVoiceHudContent(
     isMicMuted: Boolean,
     statusText: String,
     colorTheme: OmniColorTheme,
+    liveActivityText: String = "",
     onDragBy: (Float, Float) -> Unit,
     onToggleAiLoop: () -> Unit,
     onToggleMute: () -> Unit,
@@ -345,6 +347,20 @@ private fun FloatingVoiceHudContent(
                     fontWeight = FontWeight.Medium,
                     fontSize = 10.sp,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            // Live mini-window feed: what OMNI is doing in the app underneath
+            // (current step/action/package + Sir's queued mid-task work).
+            if (liveActivityText.isNotBlank()) {
+                Text(
+                    text = "▶ $liveActivityText",
+                    modifier = Modifier.fillMaxWidth(),
+                    color = colorTheme.highlight,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 9.sp,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

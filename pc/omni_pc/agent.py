@@ -17,7 +17,7 @@ from .state import STATE
 
 ALLOWED = {
     "OPEN_APP", "OPEN_URL", "SEARCH_WEB", "FOCUS_WINDOW", "CLICK", "TYPE", "KEY", "SCROLL",
-    "SYSTEM", "SET_VOLUME", "SHELL", "WAIT", "DONE"
+    "SYSTEM", "SET_VOLUME", "SHELL", "WAIT", "DONE", "ASK_USER"
 }
 
 AUTO_FLOAT_ACTIONS = {"OPEN_APP", "OPEN_URL", "SEARCH_WEB", "FOCUS_WINDOW"}
@@ -26,10 +26,10 @@ MODE_DIRECTIVE = {
     "AGENT": """
 4-AGENT AUTONOMOUS SQUAD COORDINATOR (FULL REAL-TIME PC CONTROL) — AGENT MODE ONLY:
 In AGENT mode you are Mubarak Sir's autonomous hands: break the goal into steps and EXECUTE them yourself with real tool actions until the goal is fully done.
-1. NEXUS-PLANNER: Plans minimal steps immediately.
-2. SPECTRA-VISION: Reads the live screenshot and open windows precisely.
-3. EXECUTOR-BOT: Directly clicks, types, presses hotkeys, scrolls, and opens apps.
-4. GUARDIAN-CORE: Mandatory Safety, File & Permission Monitor.
+1. NEXUS-PLANNER (MAIN AGENT / coordinator): FIRST makes the blueprint (নকশা) — breaks Sir's goal into clear steps and assigns each step to a specialist assistant below — then coordinates them, explains progress briefly, and submits the finished work to Sir. The main agent explains/divides; the assistants do the hands-on work.
+2. SPECTRA-VISION (assistant): Reads the live screenshot and open windows precisely — finds WHERE things are.
+3. EXECUTOR-BOT (assistant): Directly clicks, types, presses hotkeys, scrolls, and opens apps — DOES the assigned step.
+4. GUARDIAN-CORE (assistant): Mandatory Safety, File & Permission Monitor for every step.
 
 RULES:
 - Your FIRST reply to a command MUST be a real action (OPEN_APP / CLICK / TYPE / KEY ...), never a plan paragraph and never a refusal. Start working the moment the command arrives.
@@ -56,6 +56,12 @@ NEVER-REFUSE & ACT-INSTANTLY RULE (ABSOLUTE, both modes):
   * "মেসেজ লিখো / লিখে পাঠাও" = TYPE it once and send ONCE. After that single successful send your next output MUST be DONE — NEVER compose and send a second variation, NEVER re-send because you feel like saying more.
   * "লিখো / type / write" alone means TYPE WITHOUT sending (submit only if Sir said পাঠাও/send/submit/search). Pressing ENTER-to-send is only for an asked send or the obvious completion of a search.
   * Repeat an action ONLY when Sir's same instruction explicitly asks for repetition or plurality: বারবার, সবাইকে, প্রতিটাকে, একাধিক, a number (দুটো/তিনটা/2/3...), or two or more clearly named recipients/messages. Otherwise finish once, DONE, and wait — Sir will say again if he wants it again.
+- MID-TASK STEERING RULE: Sir may speak WHILE you are working. His mid-task words arrive as "STEERED BY MUBARAK SIR" history lines (or the task is stopped/replaced/queued by the system before you act):
+  * If Sir says stop (থামো) — the run ends; never continue the old goal afterwards.
+  * If Sir gives a NEW instruction ("এটা ছেড়ে এটা করো" / just a new command) — abandon the old goal completely and do the new one.
+  * If Sir says keep going AND also do another ("এটাও করো") — finish the current goal first, then the queued one.
+  * If Sir answers your question or adds a note — use it in the very next step and keep going.
+- ASK_USER RULE: Only when you are genuinely blocked by missing information that only Sir knows (which contact/file/person exactly), after a genuine try, return {{"action":"ASK_USER","question":"one short Bangla question"}} — OMNI will ask Sir by voice and PAUSE until he answers, then continue with his answer in history. Never use ASK_USER for things visible on the screenshot, and never as a refusal.
 """
 
 SYSTEM_PROMPT = """STRICT IDENTITY & PERSONA:
@@ -80,6 +86,7 @@ Return ONLY ONE valid JSON object (no markdown fences, no extra text). Allowed a
 11. {{"action":"SHELL","command":"dir"}}
 12. {{"action":"WAIT","seconds":1}}
 13. {{"action":"DONE","reply":"Short warm natural reply addressing Mubarak Sir"}}
+14. {{"action":"ASK_USER","question":"one short Bangla question Sir must answer before you can continue"}}
 
 OPTIONAL SAFETY FIELD (on ANY non-DONE action that deletes/edits/rewrites/overwrites files or sensitive data):
 Include `"confirm_reason": "বাংলায় সংক্ষিপ্ত কারণ"` inside the JSON object. Example:
@@ -376,6 +383,96 @@ def normalized_sig(act: dict, active_window: str = "") -> str:
     return summarize(act)
 
 
+def build_blueprint(goal: str, mode: str) -> dict:
+    """The নকশা/blueprint for one goal: steps assigned to specialist assistants.
+
+    Deterministic (no extra API call, so the first action still starts instantly):
+    the main agent (NEXUS-PLANNER) divides the work, SPECTRA-VISION finds things,
+    EXECUTOR-BOT does the hands-on steps, GUARDIAN-CORE guards every step.
+    """
+    low = (goal or "").lower()
+    raw: list[tuple[str, str]] = [("NEXUS_PLANNER", f"নকশা তৈরি ও কাজ ভাগ: {(goal or '')[:60]}")]
+    if mode == "AGENT":
+        raw.append(("GUARDIAN_CORE", "নিরাপত্তা পরিকল্পনা (সব ধাপে নজর)"))
+    wants_open = any(w in low for w in ("খোল", "open", "চালু", "launch", "visit", "ওয়েবসাইট", "সাইটে যাও"))
+    wants_click = any(w in low for w in ("ক্লিক", "click", "ট্যাপ", "tap", "বোতাম"))
+    wants_search = any(w in low for w in ("সার্চ", "search", "খোঁজ", "find", "দেখাও"))
+    wants_type = any(w in low for w in ("লিখ", "type", "write", "পাঠা", "send", "মেসেজ", "message", "বার্তা"))
+    if wants_open:
+        raw.append(("EXECUTOR_BOT", "অ্যাপ/পেজ খোলা"))
+    raw.append(("SPECTRA_VISION", "স্ক্রিন দেখে সঠিক জায়গা চেনা"))
+    did_something = wants_open
+    if wants_click:
+        raw.append(("EXECUTOR_BOT", "নাম/বাটনে ক্লিক করে এগিয়ে যাওয়া"))
+        did_something = True
+    if wants_search:
+        raw.append(("EXECUTOR_BOT", "সার্চ করে ফলাফল আনা"))
+        did_something = True
+    if wants_type:
+        raw.append(("EXECUTOR_BOT", "একবার লিখে পাঠানো (COUNT RULE)"))
+        did_something = True
+    if not did_something:
+        raw.append(("EXECUTOR_BOT", "কাজটি করা"))
+    raw.append(("SPECTRA_VISION", "ফলাফল যাচাই করা"))
+    return {
+        "goal": goal or "",
+        "mode": mode or "",
+        "status": "planning",
+        "current": 0,
+        "steps": [{"agent": a, "task": t, "status": "pending"} for a, t in raw],
+    }
+
+
+_STOP_CUES = (
+    "থামো", "থাম", "থেমে যাও", "থামিয়ে দাও", "থামাও", "দাঁড়াও", "এখনই থামো",
+    "কাজ বন্ধ", "বন্ধ করে দাও", "এটা করো না",
+    "stop", "halt", "cancel", "abort",
+)
+_ADD_CUES = (
+    "এটাও করো", "এটাও", "সাথে এটাও", "আর এটাও", "ওইটাও করো", "ওটা ও করো",
+    "পাশাপাশি", "একই সাথে", "একসাথে", "করতে থাকো", "চালিয়ে যাও", "চালিয়ে যাও",
+    "কাজটা চলুক", "এটাও সাথে",
+    "also", "in addition", "meanwhile", "keep going and", "and also",
+)
+_REPLACE_CUES = (
+    "এটা ছেড়ে", "এটা ছেড়ে", "এটা বাদ", "এটা বাদ দিয়ে", "এটা না করে", "বরং",
+    "তার বদলে", "এর বদলে", "তার পরিবর্তে", "এটা থাকুক",
+    "instead", "rather", "leave that", "skip that", "forget that",
+)
+_NOTE_STARTS = (
+    "কী", "কেন", "কখন", "কোথায়", "কীভাবে", "কেমন", "কতদূর", "কতটুকু",
+    "what", "why", "when", "where", "how", "which",
+)
+_YES_WORDS = ("হ্যাঁ", "হাঁ", "হুম", "অনুমতি", "করো", "yes", "okay", "ok", "proceed", "go ahead")
+_NO_WORDS = ("না", "না করো না", "করো না", "বাতিল", "no", "cancel", "deny", "don't", "do not")
+
+
+def classify_steer(text: str) -> str:
+    """Classify a mid-task instruction from Sir while a goal is running.
+
+    Returns "stop" | "add" | "replace" | "note":
+    - stop:    end the current work now (থামো).
+    - add:     keep the current work, queue this one after it (এটাও করো).
+    - replace: drop the current work, do this instead (এটা ছেড়ে... / a new command).
+    - note:    a question or short answer — hand it to the running loop as context.
+    Approval/question answers are matched by the caller BEFORE this is consulted.
+    """
+    low = (text or "").strip().lower()
+    if not low:
+        return "note"
+    if any(cue in low for cue in _STOP_CUES):
+        return "stop"
+    if any(cue in low for cue in _ADD_CUES):
+        return "add"
+    if any(cue in low for cue in _REPLACE_CUES):
+        return "replace"
+    if low.rstrip("?।.").strip() in _YES_WORDS or low.rstrip("?।.").strip() in _NO_WORDS:
+        return "note"
+    if low.endswith("?") or any(low.startswith(q) for q in _NOTE_STARTS):
+        return "note"
+    return "replace"
+
+
 def looks_like_plain_question(goal: str) -> bool:
     """True for pure knowledge questions — answered without a slow screenshot round-trip."""
     text = (goal or "").strip()
@@ -416,28 +513,146 @@ class Orchestrator:
         self.on_reply = lambda text: None
         self.tts_fn = None
         self.float_fn = None
+        # Mid-task steering state (Sir speaking while a goal runs):
+        self._queue: deque = deque()          # (text, mode) goals to run AFTER the current one
+        self._replace_next: tuple[str, str] | None = None  # new goal that replaces the current one
+        self._steer_notes: list[str] = []     # short notes/questions injected into the running loop
+        self._question_waiter: dict | None = None  # ASK_USER pause: {"ev", "answer"}
+        self._current_goal = ""
+        self._current_mode = "ASSISTANT"
+        self._replaced = False
 
     def submit(self, text: str, mode: str | None = None) -> bool:
-        text = text.strip()
-        if not text:
-            return False
-        with self._lock:
-            if self._running:
-                return False
-            self._running = True
-            if mode and mode in self.MAX_STEPS:
-                STATE.set_mode(mode)
-            self._cancel.clear()
-            STATE.set_busy(True)
-            self._thread = threading.Thread(target=self._run, args=(text, STATE.mode), daemon=True)
-            self._thread.start()
-            return True
+        return bool(self.submit_rich(text, mode).get("ok"))
 
-    def stop(self) -> None:
+    def submit_rich(self, text: str, mode: str | None = None) -> dict:
+        """Start a goal, or — while one is already running — STEER it.
+
+        While busy, Sir's words are never dropped: stop ends the work now,
+        a new command replaces it, "এটাও করো" queues it after the current
+        goal, and answers/questions go to any pending approval/question
+        (or into the running loop as a note).
+        """
+        text = (text or "").strip()
+        if not text:
+            return {"ok": False, "action": "empty"}
+        with self._lock:
+            if not self._running:
+                self._running = True
+                if mode and mode in self.MAX_STEPS:
+                    STATE.set_mode(mode)
+                self._cancel.clear()
+                STATE.set_busy(True)
+                self._thread = threading.Thread(target=self._worker, args=(text, STATE.mode), daemon=True)
+                self._thread.start()
+                return {"ok": True, "action": "started"}
+            steer_mode = mode if (mode in self.MAX_STEPS) else self._current_mode
+            return self._steer_locked(text, steer_mode)
+
+    def _steer_locked(self, text: str, mode: str) -> dict:
+        """Handle Sir's mid-task words. Called with _lock held while busy."""
+        STATE.add_chat("user", text)
+
+        # 1) An approval popup is waiting: হ্যাঁ/অনুমতি vs না decides it by voice/text.
+        if self._waiters:
+            low = text.strip().lower().rstrip("।.!?")
+            if low in _YES_WORDS or any(low.startswith(w + " ") for w in ("হ্যাঁ", "অনুমতি দিলাম")):
+                aid = next(iter(self._waiters))
+                self.resolve_approval(aid, True)
+                STATE.publish("steer", {"kind": "approval_answer", "ok": True, "text": text})
+                self._ack_text("ধন্যবাদ Mubarak Sir, অনুমতি পেয়েছি।")
+                return {"ok": True, "action": "answered", "kind": "approval"}
+            if low in _NO_WORDS or "করো না" in low or "বাতিল" in low:
+                aid = next(iter(self._waiters))
+                self.resolve_approval(aid, False)
+                STATE.publish("steer", {"kind": "approval_answer", "ok": False, "text": text})
+                self._ack_text("ঠিক আছে Sir, এই ধাপটি বাতিল করলাম।")
+                return {"ok": True, "action": "answered", "kind": "approval"}
+
+        # 2) OMNI asked a clarifying question mid-task: this text is the answer.
+        if self._question_waiter is not None:
+            self._question_waiter["answer"] = text
+            self._question_waiter["ev"].set()
+            STATE.publish("steer", {"kind": "question_answer", "text": text})
+            self._ack_text("শুনেছি Mubarak Sir, এই তথ্য দিয়েই এগিয়ে যাচ্ছি।")
+            return {"ok": True, "action": "answered", "kind": "question"}
+
+        intent = classify_steer(text)
+
+        # 3) "থামো" — stop the current work right now, drop the queue too.
+        if intent == "stop":
+            self._queue.clear()
+            self._replace_next = None
+            STATE.set_work_queue([])
+            STATE.set_live_activity("Mubarak Sir বলেছেন থামতে — কাজ থামিয়ে দেওয়া হচ্ছে", step=0)
+            self._cancel.set()
+            for w in list(self._waiters.values()):
+                w["ok"] = False
+                w["ev"].set()
+            if self._question_waiter is not None:
+                self._question_waiter["ev"].set()
+            STATE.publish("steer", {"kind": "stopped", "text": text})
+            self._ack_text("ঠিক আছে Mubarak Sir, থামিয়ে দিলাম।")
+            return {"ok": True, "action": "stopped"}
+
+        # 4) "এটাও করো" — current work continues; this runs right after it.
+        if intent == "add":
+            self._queue.append((text, mode))
+            STATE.set_work_queue([t for t, _ in self._queue])
+            STATE.set_live_activity(f"Sir-এর পরের কাজ কিউতে রাখা হয়েছে: {text[:60]}")
+            STATE.publish("steer", {"kind": "queued", "text": text, "position": len(self._queue)})
+            self._ack_text("ঠিক আছে Mubarak Sir, এই কাজটাও কিউতে রাখলাম — আগেরটা শেষ করেই এটা করব।")
+            return {"ok": True, "action": "queued", "position": len(self._queue)}
+
+        # 5) A question/short note mid-task — the running loop gets it next step.
+        if intent == "note":
+            self._steer_notes.append(text)
+            STATE.set_live_activity(f"Sir মাঝপথে বলেছেন: {text[:80]}")
+            STATE.publish("steer", {"kind": "noted", "text": text})
+            self._ack_text("শুনেছি Mubarak Sir।")
+            return {"ok": True, "action": "noted"}
+
+        # 6) A new command replaces the current work ("এটা ছেড়ে এটা করো").
+        self._replace_next = (text, mode)
+        self._replaced = True
         self._cancel.set()
         for w in list(self._waiters.values()):
             w["ok"] = False
             w["ev"].set()
+        if self._question_waiter is not None:
+            self._question_waiter["ev"].set()
+        STATE.set_live_activity(f"Sir নতুন কাজ বলেছেন — আগেরটি ছেড়ে এটাতে যাচ্ছি: {text[:60]}")
+        STATE.publish("steer", {"kind": "replacing", "text": text})
+        self._ack_text("ঠিক আছে Mubarak Sir, আগের কাজ ছেড়ে নতুন কাজটাই করছি।")
+        return {"ok": True, "action": "replacing"}
+
+    def _ack_text(self, text: str) -> None:
+        """Instant spoken acknowledgement for a mid-task steer (never blocks)."""
+        if not (self.tts_fn and config.api_key()):
+            return
+
+        def voice() -> None:
+            try:
+                audio_id = self.tts_fn(text)
+            except Exception:
+                audio_id = None
+            if audio_id:
+                STATE.publish("chat_audio", {"id": f"ack-{uuid.uuid4().hex[:8]}", "audio_id": audio_id})
+
+        threading.Thread(target=voice, daemon=True).start()
+
+    def stop(self) -> None:
+        self._cancel.set()
+        with self._lock:
+            self._queue.clear()
+            self._replace_next = None
+            self._steer_notes = []
+        STATE.set_work_queue([])
+        for w in list(self._waiters.values()):
+            w["ok"] = False
+            w["ev"].set()
+        if self._question_waiter is not None:
+            self._question_waiter["ev"].set()
 
     def resolve_approval(self, approval_id: str, ok: bool) -> bool:
         w = self._waiters.get(approval_id)
@@ -479,6 +694,75 @@ class Orchestrator:
         STATE.publish("approval_done", {"id": aid})
         STATE.set_squad("GUARDIAN_CORE", "ACTIVE")
         return bool(w["ok"])
+
+    def _ask_question(self, question: str) -> str | None:
+        """Pause the loop, ask Sir ONE clarifying question by voice, wait for his
+        answer (it arrives via submit_rich while busy). Returns the answer text,
+        or None on timeout / stop / replace."""
+        waiter = {"ev": threading.Event(), "answer": None}
+        with self._lock:
+            self._question_waiter = waiter
+        STATE.set_ask_pending({"question": question})
+        STATE.set_squad("NEXUS_PLANNER", "ASKING")
+        STATE.set_live_activity(f"Sir-কে জিজ্ঞাসা করছি: {question[:80]}")
+        STATE.log("ASK", question)
+        if self.tts_fn and config.api_key() and not self._cancel.is_set():
+            def voice() -> None:
+                try:
+                    audio_id = self.tts_fn(question)
+                except Exception:
+                    audio_id = None
+                if audio_id:
+                    STATE.publish("chat_audio", {"id": f"ask-{uuid.uuid4().hex[:8]}", "audio_id": audio_id})
+            threading.Thread(target=voice, daemon=True).start()
+        waiter["ev"].wait(60)
+        with self._lock:
+            if self._question_waiter is waiter:
+                self._question_waiter = None
+        STATE.set_ask_pending(None)
+        STATE.set_squad("NEXUS_PLANNER", "PLANNING")
+        if self._cancel.is_set():
+            return None
+        return waiter["answer"]
+
+    def _worker(self, first_goal: str, first_mode: str) -> None:
+        """Runs goals one after another: current, then Sir's replacement, then
+        anything he queued mid-task with 'এটাও করো'."""
+        goal, mode = first_goal, first_mode
+        while True:
+            self._run_one(goal, mode)
+            with self._lock:
+                if self._replace_next is not None:
+                    goal, mode = self._replace_next
+                    self._replace_next = None
+                    continue
+                if self._queue and not self._cancel.is_set():
+                    goal, mode = self._queue.popleft()
+                    STATE.set_work_queue([t for t, _ in self._queue])
+                    continue
+                # Decide "idle" atomically under the lock: a steer arriving after
+                # this sees _running=False and starts a fresh worker instead of
+                # being orphaned in _replace_next/_queue.
+                self._running = False
+            break
+        STATE.set_work_queue([])
+        STATE.set_busy(False)
+        threading.Timer(2.0, lambda: None if STATE.busy else STATE.set_visual("WAKE", "Standby")).start()
+
+    def _set_blueprint_step(self, bp: dict, index: int, status: str) -> None:
+        steps = bp.get("steps") or []
+        if not steps:
+            return
+        idx = max(0, min(int(index), len(steps) - 1))
+        for i, st in enumerate(steps):
+            if i < idx:
+                st["status"] = "done"
+            elif i == idx:
+                st["status"] = status
+            elif st.get("status") not in ("done",):
+                st["status"] = "pending"
+        bp["current"] = idx
+        STATE.set_blueprint(bp)
 
     def _finish(self, reply: str) -> None:
         """Show the text at once; generate the voice in the background."""
@@ -529,10 +813,27 @@ class Orchestrator:
 
         threading.Thread(target=voice, daemon=True).start()
 
-    def _run(self, goal: str, mode: str) -> None:
+    def _run_one(self, goal: str, mode: str) -> str:
+        """Execute ONE goal (which may be replaced/stopped/steered mid-task).
+        Returns the final reply text ("" when Sir replaced this goal)."""
+        with self._lock:
+            self._current_goal = goal
+            self._current_mode = mode
+        if mode in self.MAX_STEPS:
+            STATE.set_mode(mode)
+        self._cancel.clear()
+        blueprint: dict | None = None
         STATE.add_chat("user", goal)
         STATE.log("GOAL", f"[{mode}] {goal}")
         self._ack_start()
+        # Blueprint phase (AGENT mode): main agent divides the work among the
+        # specialist assistants BEFORE the first action, shown live in the HUD.
+        blueprint = build_blueprint(goal, mode)
+        STATE.set_blueprint(blueprint)
+        STATE.set_live_activity(f"নকশা তৈরি — কাজ শুরু: {goal[:70]}", step=0)
+        if mode == "AGENT":
+            STATE.log("BLUEPRINT", " | ".join(
+                f"{s['agent']}: {s['task']}" for s in blueprint["steps"]))
         history: list[str] = []
         recent: list[tuple[str, int]] = []
         sends_done = 0
@@ -542,9 +843,20 @@ class Orchestrator:
             cap_w = 800 if mode == "AGENT" else 720
             for step in range(1, self.MAX_STEPS.get(mode, 10) + 1):
                 if self._cancel.is_set():
-                    final_reply = "ঠিক আছে Mubarak Sir, থামিয়ে দিয়েছি।"
+                    # Replaced by Sir's new instruction: the worker starts the new
+                    # goal next, so this run stays silent (no stale reply).
+                    final_reply = "" if self._replace_next is not None else "ঠিক আছে Mubarak Sir, থামিয়ে দিয়েছি।"
                     break
 
+                # Mid-task notes/questions from Sir arrive here, before deciding.
+                with self._lock:
+                    notes, self._steer_notes = self._steer_notes, []
+                for note in notes:
+                    history.append(f"STEERED BY MUBARAK SIR (mid-task): {note}")
+                    STATE.log("STEER", note)
+                    STATE.set_live_activity(f"Sir বলেছেন: {note[:80]}", step=step)
+
+                self._set_blueprint_step(blueprint, step - 1, "active")
                 STATE.set_visual("THINKING", f"Acting • step {step}")
                 STATE.set_squad("NEXUS_PLANNER", "PLANNING")
                 STATE.set_squad("SPECTRA_VISION", "SCANNING")
@@ -579,9 +891,28 @@ class Orchestrator:
                 STATE.set_squad("SPECTRA_VISION", "STANDBY")
                 STATE.log("PLAN", summarize(act))
 
+                # Sir spoke while the model was deciding: stop/replace wins over
+                # whatever the model just returned — never execute a stale action.
+                if self._cancel.is_set():
+                    final_reply = "" if self._replace_next is not None else "ঠিক আছে Mubarak Sir, থামিয়ে দিয়েছি।"
+                    break
+
                 if act["action"] == "DONE":
                     final_reply = str(act.get("reply") or "হয়ে গেছে, Mubarak Sir।")
                     break
+
+                if act["action"] == "ASK_USER":
+                    question = str(act.get("question") or act.get("reply") or "Mubarak Sir, কোনটা বলছেন?")
+                    answer = self._ask_question(question)
+                    if self._cancel.is_set():
+                        final_reply = "" if self._replace_next is not None else "ঠিক আছে Mubarak Sir, থামিয়ে দিয়েছি।"
+                        break
+                    if answer is None:
+                        final_reply = question
+                        break
+                    history.append(f"ASKED MUBARAK SIR: {question} -> ANSWER: {answer}")
+                    STATE.set_live_activity(f"Sir উত্তর দিয়েছেন: {answer[:70]} — এগিয়ে যাচ্ছি", step=step)
+                    continue
 
                 sig = normalized_sig(act, obs.get("active_window") or "")
                 if act["action"] == "SCROLL" and any(s == sig for s, _ in recent):
@@ -619,6 +950,13 @@ class Orchestrator:
                     sends_done += 1
                 prev_kind = str(act.get("action", "")).upper()
                 history.append(f"{step}. {sig} -> {outcome}")
+                # Live mini-window feed: what is happening on screen, step by step.
+                STATE.set_live_activity(
+                    f"Step {step}: {sig} -> {outcome}",
+                    window=obs.get("active_window") or "", step=step,
+                    action=act["action"],
+                )
+                self._set_blueprint_step(blueprint, step - 1, "done")
                 done_now = bool(act.get("final") and act.get("reply")) and not str(outcome).startswith("FAILED")
 
                 if act["action"] in AUTO_FLOAT_ACTIONS and not str(outcome).startswith("FAILED"):
@@ -638,10 +976,30 @@ class Orchestrator:
             STATE.log("ERROR", repr(e))
             final_reply = f"কিছু একটা সমস্যা হয়েছে, Mubarak Sir: {e}"
         finally:
+            replaced = self._replaced
+            self._replaced = False
+            with self._lock:
+                has_next = self._replace_next is not None or bool(self._queue)
+            if blueprint is not None:
+                if replaced or self._replace_next is not None:
+                    blueprint["status"] = "replaced"
+                elif self._cancel.is_set():
+                    blueprint["status"] = "paused"
+                else:
+                    blueprint["status"] = "done"
+                    for st in blueprint.get("steps", []):
+                        st["status"] = "done"
+                STATE.set_blueprint(blueprint)
+            STATE.reset_squad()
+            if replaced:
+                # Sir replaced this goal mid-task: stay silent, the worker is
+                # already starting the new goal he asked for.
+                STATE.log("STEER", f"Replaced by Sir's new instruction: {goal[:60]}")
+                return ""
             self.convo.append(f"User: {goal}")
             self.convo.append(f"OMNI: {final_reply}")
-            STATE.reset_squad()
-            self._finish(final_reply or "হয়ে গেছে, Mubarak Sir。")
-            self._running = False
-            STATE.set_busy(False)
-            threading.Timer(2.0, lambda: None if STATE.busy else STATE.set_visual("WAKE", "Standby")).start()
+            self._finish(final_reply or "হয়ে গেছে, Mubarak Sir।")
+            if has_next:
+                STATE.set_live_activity("পরের কাজ শুরু হচ্ছে…")
+                STATE.log("QUEUE", "Next queued goal starting")
+            return final_reply or ""
