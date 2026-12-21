@@ -185,6 +185,7 @@ class OmniAgentOrchestrator(
         val maxSteps = if (isAgentMode) MAX_AGENT_STEPS else MAX_STEPS
         val accessibility = OmniAccessibilityService.instance
         val history = mutableListOf<StepHistoryEntry>()
+        var sendCount = 0
         val installedAppsSummary = InstalledAppsProvider.formatForPrompt(context)
         val lastSessionContext = SessionMemoryManager.formatLastSessionForPrompt(repository)
 
@@ -271,7 +272,28 @@ class OmniAgentOrchestrator(
                 )
             }
 
+            // Exact-count guard: one instruction => send exactly once (AGENT allows one slack repeat).
+            val isSendType = action is AgentAction.Type && action.submit
+            val sendCap = if (isAgentMode) 2 else 1
+            if (isSendType && sendCount >= sendCap) {
+                val doneReply = "হয়ে গেছে Mubarak Sir, একবারই করে দিয়েছি!"
+                OmniRuntimeState.updateLastReply(doneReply)
+                OmniRuntimeState.updateVisualState(AgentVisualState.WAKE, doneReply)
+                if (isAgentMode) {
+                    repository.completeActiveCheckpoint()
+                    OmniRuntimeState.resetAgentSquadToIdle("Completed or awaiting Boss")
+                }
+                SessionMemoryManager.recordTurn(
+                    repository = repository,
+                    userSpeech = userGoal,
+                    assistantReply = doneReply,
+                    executedTools = history.map { it.actionSummary },
+                )
+                return
+            }
+
             val outcome = executeAction(action, accessibility)
+            if (isSendType && outcome) sendCount++
             history.add(
                 StepHistoryEntry(
                     stepNumber = step,

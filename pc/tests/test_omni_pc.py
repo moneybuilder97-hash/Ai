@@ -277,6 +277,45 @@ class TestPromptsAndSpeed(Base):
             if original:
                 config.save_key(original)
 
+    def test_send_exactly_once_per_instruction(self):
+        # LLM tries to send variation after variation; guard must stop after ONE send.
+        before = len(self.ctx.controller.be.calls)
+        SCRIPT[:] = [
+            {"action": "TYPE", "input_text": "আমি OMNI, Mubarak Sir-এর সহকারী।", "submit": True},
+            {"action": "TYPE", "input_text": "আরেকটা বার্তা OMNI সম্পর্কে।", "submit": True},
+            {"action": "TYPE", "input_text": "তৃতীয় বার্তা।", "submit": True},
+            {"action": "DONE", "reply": "ok"},
+        ]
+        self.call("/api/command", {"text": "তোমার বিষয়ে কিছু লিখো", "mode": "ASSISTANT"})
+        self.wait_idle()
+        types = [c for c in self.ctx.controller.be.calls[before:] if c.startswith("type ")]
+        self.assertEqual(len(types), 1, types)
+        self.assertIn("একবারই করে দিয়েছি", [c["text"] for c in STATE.chat][-1])
+
+    def test_plural_cues_allow_multiple_sends(self):
+        before = len(self.ctx.controller.be.calls)
+        SCRIPT[:] = [
+            {"action": "TYPE", "input_text": "hi 1", "submit": True},
+            {"action": "TYPE", "input_text": "hi 2", "submit": True},
+            {"action": "TYPE", "input_text": "hi 3", "submit": True},
+            {"action": "DONE", "reply": "সবাইকে পাঠিয়ে দিয়েছি"},
+        ]
+        self.call("/api/command", {"text": "সবাইকে হাই পাঠাও", "mode": "AGENT"})
+        self.wait_idle()
+        types = [c for c in self.ctx.controller.be.calls[before:] if c.startswith("type ")]
+        self.assertEqual(len(types), 3, types)
+
+    def test_count_cues_and_send_detection(self):
+        self.assertTrue(agent.plural_or_count_cues("সবাইকে হাই পাঠাও"))
+        self.assertTrue(agent.plural_or_count_cues("দুটো মেসেজ পাঠাও"))
+        self.assertTrue(agent.plural_or_count_cues("send to everyone"))
+        self.assertFalse(agent.plural_or_count_cues("তোমার বিষয়ে কিছু লিখো"))
+        self.assertFalse(agent.plural_or_count_cues("একটা মেসেজ লিখো"))
+        self.assertTrue(agent.is_send_action({"action": "TYPE", "submit": True}))
+        self.assertFalse(agent.is_send_action({"action": "TYPE", "submit": False}))
+        self.assertTrue(agent.is_send_action({"action": "KEY", "keys": "enter"}, prev_kind="TYPE"))
+        self.assertFalse(agent.is_send_action({"action": "KEY", "keys": "enter"}, prev_kind="OPEN_APP"))
+
     def test_agent_bad_key_asks_for_new_key(self):
         original = config.api_key()
         q = STATE.subscribe()

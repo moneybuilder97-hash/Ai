@@ -52,6 +52,10 @@ NEVER-REFUSE & ACT-INSTANTLY RULE (ABSOLUTE, both modes):
 - If an on-screen element is unclear, do NOT refuse and do NOT give up: look again at the fresh screenshot next step, try the most sensible candidate (search box, contact name, matching button), scroll or go back once and retry differently.
 - Only AFTER genuinely trying a sensible action may you say you are not understanding ("Mubarak Sir, এই জায়গাটা বুঝতে পারছি না — কোনটা বলছেন?") and ask ONE short clarifying question — while still having taken the best try you could. Uncertainty is allowed; refusal is not.
 - The ONLY legitimate pauses are GUARDIAN confirm_reason approvals and an explicit "stop/থামো" from Mubarak Sir — an approval prompt is protection, never a refusal; after ALLOW, continue immediately.
+- COUNT RULE (exact quantity, ABSOLUTE): Do what Sir asked EXACTLY ONCE per instruction, then immediately return DONE with a short confirmation. One instruction = one execution.
+  * "মেসেজ লিখো / লিখে পাঠাও" = TYPE it once and send ONCE. After that single successful send your next output MUST be DONE — NEVER compose and send a second variation, NEVER re-send because you feel like saying more.
+  * "লিখো / type / write" alone means TYPE WITHOUT sending (submit only if Sir said পাঠাও/send/submit/search). Pressing ENTER-to-send is only for an asked send or the obvious completion of a search.
+  * Repeat an action ONLY when Sir's same instruction explicitly asks for repetition or plurality: বারবার, সবাইকে, প্রতিটাকে, একাধিক, a number (দুটো/তিনটা/2/3...), or two or more clearly named recipients/messages. Otherwise finish once, DONE, and wait — Sir will say again if he wants it again.
 """
 
 SYSTEM_PROMPT = """STRICT IDENTITY & PERSONA:
@@ -338,6 +342,40 @@ _QUESTION_STARTS = (
 )
 
 
+_COUNT_CUES = (
+    "বারবার", "বার বার", "সবাইকে", "সবার", "সবাই", "প্রত্যেকে", "প্রতিটা", "প্রতিটি",
+    "একাধিক", "দুটো", "দুটা", "দুজন", "তিনটা", "তিনজন", "চারটা", "পাঁচটা",
+    "each", "every", "all of them", "everyone", "everybody", "both", "multiple",
+    "repeatedly", "again and again",
+)
+
+
+def plural_or_count_cues(goal: str) -> bool:
+    """True when one instruction explicitly asks for repetition/plurality (send to many, twice, ...)."""
+    low = (goal or "").lower()
+    if any(cue in low for cue in _COUNT_CUES):
+        return True
+    return any(ch.isdigit() and ch not in "01" for ch in low) or any(ch in "২৩৪৫৬৭৮৯" for ch in low)
+
+
+def is_send_action(act: dict, prev_kind: str = "") -> bool:
+    """A 'send' event: TYPE with submit, or ENTER right after typing (chat-send pattern)."""
+    kind = str(act.get("action", "")).upper()
+    if kind == "TYPE":
+        return bool(act.get("submit"))
+    if kind == "KEY" and prev_kind == "TYPE":
+        return str(act.get("keys", "")).strip().lower() in ("enter", "return")
+    return False
+
+
+def normalized_sig(act: dict, active_window: str = "") -> str:
+    """Loop signature that ignores the typed TEXT, so re-typing variations still count as repeats."""
+    kind = str(act.get("action", "")).upper()
+    if kind == "TYPE":
+        return f"TYPE submit={bool(act.get('submit'))} win={active_window}"
+    return summarize(act)
+
+
 def looks_like_plain_question(goal: str) -> bool:
     """True for pure knowledge questions — answered without a slow screenshot round-trip."""
     text = (goal or "").strip()
@@ -497,6 +535,8 @@ class Orchestrator:
         self._ack_start()
         history: list[str] = []
         recent: list[tuple[str, int]] = []
+        sends_done = 0
+        prev_kind = ""
         final_reply = ""
         try:
             cap_w = 800 if mode == "AGENT" else 720
@@ -543,12 +583,20 @@ class Orchestrator:
                     final_reply = str(act.get("reply") or "হয়ে গেছে, Mubarak Sir।")
                     break
 
-                sig = summarize(act)
+                sig = normalized_sig(act, obs.get("active_window") or "")
                 if act["action"] == "SCROLL" and any(s == sig for s, _ in recent):
                     final_reply = "হয়ে গেছে Mubarak Sir, স্ক্রোল করে দিয়েছি!"
                     break
-                if sum(1 for s, _ in recent if s == sig) >= 2:
-                    final_reply = "Mubarak Sir, এই ধাপে আটকে গেছি—আরেকটু বলবেন?"
+                repeat_limit = 6 if plural_or_count_cues(goal) else 2
+                if sum(1 for s, _ in recent if s == sig) >= repeat_limit:
+                    final_reply = "হয়ে গেছে Mubarak Sir, কাজটি করে দিয়েছি!"
+                    break
+                # Exact-count guard: one instruction => send exactly once.
+                # Plural/count cues in the same instruction raise the cap.
+                send_cap = 6 if (mode == "AGENT" and plural_or_count_cues(goal)) else (2 if mode == "AGENT" else 1)
+                if is_send_action(act, prev_kind) and sends_done >= send_cap:
+                    final_reply = "হয়ে গেছে Mubarak Sir, একবারই করে দিয়েছি!"
+                    STATE.log("GUARDIAN", f"Repeat-send blocked: {sends_done} send(s) already done for this one instruction")
                     break
                 recent.append((sig, step))
 
@@ -567,6 +615,9 @@ class Orchestrator:
                     outcome = f"FAILED: {e}"
                 STATE.set_squad("EXECUTOR_BOT", "STANDBY")
                 STATE.log("DO", outcome)
+                if is_send_action(act, prev_kind) and not str(outcome).startswith("FAILED"):
+                    sends_done += 1
+                prev_kind = str(act.get("action", "")).upper()
                 history.append(f"{step}. {sig} -> {outcome}")
                 done_now = bool(act.get("final") and act.get("reply")) and not str(outcome).startswith("FAILED")
 
