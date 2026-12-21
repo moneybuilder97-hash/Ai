@@ -1,0 +1,16 @@
+<resources>
+    <string name="app_name">Omni</string>
+    <string name="accessibility_service_label">Omni Autonomous Core</string>
+    <string name="accessibility_service_description">Allows Omni to read live on-screen UI elements, tap buttons, type text, scroll, and execute system navigation hands-free on your command.</string>
+    <string name="notification_channel_name">Omni Voice Core</string>
+    <string name="notification_channel_description">Runs only when Omni is manually launched or a scheduled alarm wakes you up.</string>
+    <string name="notification_title">Omni Core Active</string>
+    <string name="notification_text_sleep">Idle — Zero background drain</string>
+    <string name="notification_text_active">Listening — Say "Stop" or "Thamo" to shut off</string>
+    <string name="action_wake">Wake</string>
+    <string name="action_sleep">Shut Off</string>
+    <string name="action_shutdown">Shutdown</string>
+    <string name="notification_listener_label">Omni Smart Notification Reader</string>
+    <string name="cd_aria_hologram_portrait">ARIA Female Holographic Portrait</string>
+    <string name="cd_archer_hologram_portrait">ARCHER Male Holographic Portrait</string>
+</resources>

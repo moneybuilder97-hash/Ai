@@ -1,0 +1,133 @@
+"""Zero-setup configuration. The only thing OMNI ever needs is a Gemini API key, entered once in the UI
+(or already present in .env / the GEMINI_API_KEY environment variable)."""
+from __future__ import annotations
+
+import os
+import re
+
+PC_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ENV_FILES = [os.path.join(PC_DIR, ".env"), os.path.join(os.path.dirname(PC_DIR), ".env")]
+
+GEMINI_TTS_MODELS = [
+    {"id": "gemini-3.8-flash-lite-tts", "label": "Gemini 3.8 Flash-Lite TTS", "desc": "Fast & low-latency (Recommended)"},
+    {"id": "gemini-3.8-flash-tts", "label": "Gemini 3.8 Flash TTS", "desc": "Studio-grade expressive voice"},
+]
+
+GEMINI_PREBUILT_VOICES = [
+    {"name": "Aoede", "gender": "Female", "style": "Breezy & natural (ARIA default)"},
+    {"name": "Kore", "gender": "Female", "style": "Firm & strong"},
+    {"name": "Leda", "gender": "Female", "style": "Youthful & energetic"},
+    {"name": "Zephyr", "gender": "Female", "style": "Bright & clear"},
+    {"name": "Callirrhoe", "gender": "Female", "style": "Easy-going & friendly"},
+    {"name": "Autonoe", "gender": "Female", "style": "Bright & cheerful"},
+    {"name": "Despina", "gender": "Female", "style": "Smooth & gentle"},
+    {"name": "Erinome", "gender": "Female", "style": "Clear & articulate"},
+    {"name": "Laomedeia", "gender": "Female", "style": "Upbeat & positive"},
+    {"name": "Achernar", "gender": "Female", "style": "Soft & warm"},
+    {"name": "Gacrux", "gender": "Female", "style": "Mature & poised"},
+    {"name": "Pulcherrima", "gender": "Female", "style": "Forward & confident"},
+    {"name": "Vindemiatrix", "gender": "Female", "style": "Gentle & calm"},
+    {"name": "Sulafat", "gender": "Female", "style": "Warm & soothing"},
+    {"name": "Fenrir", "gender": "Male", "style": "Excitable & bold (ARCHER default)"},
+    {"name": "Charon", "gender": "Male", "style": "Informative & calm"},
+    {"name": "Orus", "gender": "Male", "style": "Firm & strategic"},
+    {"name": "Puck", "gender": "Male", "style": "Upbeat & lively"},
+    {"name": "Enceladus", "gender": "Male", "style": "Breathy & soft"},
+    {"name": "Iapetus", "gender": "Male", "style": "Clear & clean"},
+    {"name": "Umbriel", "gender": "Male", "style": "Easy-going & relaxed"},
+    {"name": "Algieba", "gender": "Male", "style": "Smooth & flowing"},
+    {"name": "Algenib", "gender": "Male", "style": "Gravelly & textured"},
+    {"name": "Rasalgethi", "gender": "Male", "style": "Informative narrator"},
+    {"name": "Alnilam", "gender": "Male", "style": "Confident & firm"},
+    {"name": "Schedar", "gender": "Male", "style": "Even & steady"},
+    {"name": "Achird", "gender": "Male", "style": "Friendly & warm"},
+    {"name": "Zubenelgenubi", "gender": "Male", "style": "Casual & natural"},
+    {"name": "Sadachbia", "gender": "Male", "style": "Lively & dynamic"},
+    {"name": "Sadaltager", "gender": "Male", "style": "Knowledgeable & steady"},
+]
+
+_RETIRED_CHAT_MODELS = {"gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash", ""}
+_RETIRED_TTS_MODELS = {
+    "gemini-2.5-flash-preview-tts",
+    "gemini-2.5-pro-preview-tts",
+    "gemini-3.1-flash-tts-preview",
+    "gemini-live-1",
+    "gemini-4-live",
+    "",
+}
+
+
+def _read_env_file(path: str) -> dict:
+    out: dict = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                m = re.match(r"\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$", line)
+                if m and not line.lstrip().startswith("#"):
+                    out[m.group(1)] = m.group(2).strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return out
+
+
+def _set_env_var(name: str, value: str) -> None:
+    value = value.strip()
+    path = ENV_FILES[0]
+    lines: list[str] = []
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = [l for l in f.read().splitlines() if not re.match(rf"\s*{re.escape(name)}\s*=", l)]
+    except OSError:
+        pass
+    lines.append(f"{name}={value}")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    os.environ[name] = value
+
+
+def get(name: str, default: str = "") -> str:
+    if os.environ.get(name):
+        return os.environ[name]
+    for path in ENV_FILES:
+        val = _read_env_file(path).get(name)
+        if val:
+            return val
+    return default
+
+
+def api_key() -> str:
+    key = get("GEMINI_API_KEY")
+    return "" if key in ("MY_GEMINI_API_KEY", "YOUR_API_KEY", "your_api_key_here") else key
+
+
+def model_name() -> str:
+    raw = get("GEMINI_MODEL", "gemini-3.5-flash-lite").removeprefix("models/").strip()
+    if raw in _RETIRED_CHAT_MODELS:
+        return "gemini-3.5-flash-lite"
+    return raw
+
+
+def tts_model() -> str:
+    raw = get("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts").removeprefix("models/").strip()
+    if raw in _RETIRED_TTS_MODELS:
+        return "gemini-3.8-flash-lite-tts"
+    return raw
+
+
+def tts_voice() -> str:
+    return get("GEMINI_TTS_VOICE", "Fenrir").strip() or "Fenrir"
+
+
+def save_key(key: str) -> None:
+    _set_env_var("GEMINI_API_KEY", key)
+
+
+def save_voice_settings(model: str | None = None, voice: str | None = None) -> None:
+    if model is not None:
+        clean_model = model.removeprefix("models/").strip()
+        if clean_model:
+            _set_env_var("GEMINI_TTS_MODEL", clean_model)
+    if voice is not None:
+        clean_voice = voice.strip()
+        if clean_voice:
+            _set_env_var("GEMINI_TTS_VOICE", clean_voice)

@@ -1,0 +1,237 @@
+"""End-to-end tests (no Windows / no real Gemini needed).
+Run:  python -m unittest discover -s tests -v      (from the pc/ folder)
+"""
+import json
+import os
+import sys
+import threading
+import time
+import unittest
+import urllib.request
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+os.environ["OMNI_DRY_RUN"] = "1"
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from omni_pc import agent, config, server  # noqa: E402
+from omni_pc.agent import Orchestrator, parse_action  # noqa: E402
+from omni_pc.control import PCController, is_dangerous, _bgra_to_png  # noqa: E402
+from omni_pc.state import STATE  # noqa: E402
+
+SCRIPT: list = []
+SEEN: list = []
+
+
+class FakeGemini(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+
+    def do_POST(self):  # noqa: N802
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        SEEN.append(body)
+        act = SCRIPT.pop(0) if SCRIPT and "system_instruction" in body else {"action": "DONE", "reply": "ok"}
+        out = json.dumps({"candidates": [{"content": {"parts": [{"text": json.dumps(act)}]}}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+
+class Base(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.fake = HTTPServer(("127.0.0.1", 0), FakeGemini)
+        threading.Thread(target=cls.fake.serve_forever, daemon=True).start()
+        os.environ["GEMINI_BASE_URL"] = f"http://127.0.0.1:{cls.fake.server_address[1]}"
+        os.environ["GEMINI_API_KEY"] = "AIza" + "x" * 30
+        cls.ctx = server.Ctx()
+        cls.ctx.controller = PCController()
+        cls.ctx.orch = Orchestrator(cls.ctx.controller)
+        cls.srv = server.start(cls.ctx, 0)
+        cls.base = f"http://127.0.0.1:{cls.ctx.port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown(); cls.fake.shutdown()
+
+    def call(self, path, body=None, token=None, headers=None):
+        h = {"X-Omni-Token": server.TOKEN if token is None else token, "Content-Type": "application/json"}
+        h.update(headers or {})
+        req = urllib.request.Request(self.base + path, data=None if body is None else json.dumps(body).encode(), headers=h)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read() or b"{}")
+
+    def wait_idle(self, t=10):
+        end = time.time() + t
+        while time.time() < end:
+            if not STATE.busy:
+                return
+            time.sleep(0.05)
+        self.fail("agent stayed busy")
+
+
+class TestParsing(unittest.TestCase):
+    def test_parse_plain_and_fenced(self):
+        self.assertEqual(parse_action('{"action":"open_app","name":"x"}')["action"], "OPEN_APP")
+        self.assertEqual(parse_action('```json\n{"action":"DONE","reply":"hi"}\n```')["reply"], "hi")
+
+    def test_parse_rejects_unknown(self):
+        with self.assertRaises(RuntimeError):
+            parse_action('{"action":"FORMAT_C"}')
+
+    def test_guardian(self):
+        self.assertIsNotNone(is_dangerous({"action": "SHELL", "command": "dir"}))
+        self.assertIsNotNone(is_dangerous({"action": "SYSTEM", "command": "shutdown"}))
+        self.assertIsNone(is_dangerous({"action": "SYSTEM", "command": "MUTE"}))
+
+    def test_permission_rules(self):
+        self.assertIsNotNone(is_dangerous({"action": "KEY", "keys": "ctrl+s"}))
+        self.assertIsNotNone(is_dangerous({"action": "KEY", "keys": "shift+delete"}))
+        self.assertIsNotNone(is_dangerous({"action": "TYPE", "input_text": "x"}, "report.docx - Word"))
+        self.assertIsNone(is_dangerous({"action": "TYPE", "input_text": "x"}, "Untitled - Notepad"))
+        self.assertIsNotNone(is_dangerous({"action": "CLICK", "x": 1, "y": 1, "confirm_reason": "delete file"}))
+
+    def test_png_encoder(self):
+        w, h = 8, 4
+        png = _bgra_to_png(bytes([10, 20, 30, 255]) * w * h, w, h, 4)
+        self.assertTrue(png.startswith(b"\x89PNG"))
+
+
+class TestServer(Base):
+    def test_security(self):
+        self.assertEqual(self.call("/api/state", token="bad")[0], 401)
+        self.assertEqual(self.call("/api/state", headers={"Host": "evil.com"})[0], 403)
+        self.assertEqual(self.call("/api/state", headers={"Origin": "http://evil.com"})[0], 401)
+        self.assertEqual(self.call("/api/state")[0], 200)
+
+    def test_index_needs_token_and_injects_it(self):
+        with self.assertRaises(urllib.error.HTTPError):
+            urllib.request.urlopen(self.base + "/")
+        html = urllib.request.urlopen(f"{self.base}/?token={server.TOKEN}").read().decode()
+        self.assertIn(server.TOKEN, html)
+        self.assertNotIn("__OMNI_TOKEN__\";</script>", html)
+
+    def test_telemetry(self):
+        code, t = self.call("/api/telemetry")
+        self.assertEqual(code, 200)
+        self.assertIn("cpu", t); self.assertIn("ram", t)
+
+    def test_quick_actions(self):
+        code, r = self.call("/api/quick", {"action": "VOLUME_UP"})
+        self.assertTrue(r["ok"], r)
+        self.assertIn("volume", r["result"].lower())
+        code, r = self.call("/api/quick", {"action": "SHUTDOWN"})
+        self.assertTrue(r.get("needs_confirm"))
+        code, r = self.call("/api/quick", {"action": "SHUTDOWN", "confirmed": True})
+        self.assertTrue(r["ok"])
+        self.assertEqual(self.call("/api/quick", {"action": "NOPE"})[0], 400)
+
+    def test_key_validation(self):
+        self.assertEqual(self.call("/api/key", {"key": "short"})[0], 400)
+
+
+class TestAgent(Base):
+    def test_open_app_then_done(self):
+        SCRIPT[:] = [{"action": "OPEN_URL", "url": "youtube.com"}, {"action": "DONE", "reply": "খুলে দিয়েছি Mubarak Sir"}]
+        code, r = self.call("/api/command", {"text": "youtube kholo", "mode": "ASSISTANT"})
+        self.assertTrue(r["ok"])
+        self.wait_idle()
+        self.assertIn("খুলে দিয়েছি", [c["text"] for c in STATE.chat][-1])
+        self.assertTrue(any("youtube.com" in c for c in self.ctx.controller.be.calls))
+        # second step must carry a screenshot-capable prompt with step history
+        # (the last request seen by the fake Gemini may be the voice/TTS call, so search all of them)
+        self.assertTrue(any("PREVIOUS STEPS" in b["contents"][0]["parts"][0].get("text", "") for b in SEEN if b.get("contents")))
+
+    def test_click_uses_normalized_grid(self):
+        SCRIPT[:] = [{"action": "CLICK", "x": 500, "y": 500}, {"action": "DONE", "reply": "ok"}]
+        self.call("/api/command", {"text": "click middle", "mode": "AGENT"})
+        self.wait_idle()
+        self.assertTrue(any(c.startswith("click 959,539") or c.startswith("click 959,540") for c in self.ctx.controller.be.calls),
+                        self.ctx.controller.be.calls[-3:])
+
+    def test_approval_allow_and_deny(self):
+        for allow in (True, False):
+            before = len(self.ctx.controller.be.calls)
+            SCRIPT[:] = [{"action": "SHELL", "command": "ipconfig"}, {"action": "DONE", "reply": "done"}]
+            self.call("/api/command", {"text": "run ipconfig", "mode": "AGENT"})
+            end = time.time() + 5
+            while time.time() < end and not STATE.approvals:
+                time.sleep(0.05)
+            self.assertTrue(STATE.approvals, "approval was not requested")
+            aid = list(STATE.approvals)[0]
+            self.call("/api/approve", {"id": aid, "ok": allow})
+            self.wait_idle()
+            ran = any("shell ipconfig" in c for c in self.ctx.controller.be.calls[before:])
+            self.assertEqual(ran, allow)
+
+    def test_stop(self):
+        SCRIPT[:] = [{"action": "WAIT", "seconds": 8}] * 5
+        self.call("/api/command", {"text": "wait a lot", "mode": "AGENT"})
+        time.sleep(0.4)
+        self.call("/api/stop", {})
+        self.wait_idle(12)
+
+    def test_missing_key_message(self):
+        old = os.environ.pop("GEMINI_API_KEY")
+        orig = config.ENV_FILES[:]
+        config.ENV_FILES[:] = []
+        try:
+            self.call("/api/command", {"text": "hello"})
+            self.wait_idle()
+            self.assertIn("API key", [c["text"] for c in STATE.chat][-1])
+        finally:
+            os.environ["GEMINI_API_KEY"] = old
+            config.ENV_FILES[:] = orig
+
+
+
+class TestPromptsAndSpeed(Base):
+    def test_never_refuse_rule_in_both_modes(self):
+        for mode, only_marker, other_marker in (
+            ("AGENT", "AGENT MODE ONLY", "ASSISTANT MODE ONLY"),
+            ("ASSISTANT", "ASSISTANT MODE ONLY", "AGENT MODE ONLY"),
+        ):
+            SCRIPT[:] = [{"action": "DONE", "reply": "ok"}]
+            agent.GeminiPC().decide(goal="hello", mode=mode, obs={}, apps_summary="",
+                                     history=[], convo=[], use_image=False)
+            sys_text = SEEN[-1]["system_instruction"]["parts"][0]["text"]
+            self.assertIn(only_marker, sys_text)
+            self.assertNotIn(other_marker, sys_text)
+            self.assertIn("NEVER-REFUSE & ACT-INSTANTLY RULE", sys_text)
+            self.assertIn("পারবো না", sys_text)  # explicitly banned refusal phrase
+            self.assertNotIn("{never_refuse}", sys_text)
+            self.assertNotIn("{mode}", sys_text)
+
+    def test_plain_question_fast_path(self):
+        self.assertTrue(agent.looks_like_plain_question("কে আবিষ্কার করেছিল পৃথিবী?"))
+        self.assertTrue(agent.looks_like_plain_question("What is the capital of France?"))
+        self.assertFalse(agent.looks_like_plain_question("Chrome খোলো"))
+        self.assertFalse(agent.looks_like_plain_question("open youtube and search lo-fi"))
+        self.assertFalse(agent.looks_like_plain_question("আমার স্ক্রিনে কী দেখা যাচ্ছে?"))
+
+    def test_ack_start_publishes_immediately(self):
+        orch = Orchestrator(self.ctx.controller)
+        orch.tts_fn = lambda text, style=None: "ACKID"
+        orch._cancel.clear()
+        q = STATE.subscribe()
+        try:
+            orch._ack_start()
+            end = time.time() + 3
+            found = None
+            while time.time() < end and found is None:
+                try:
+                    payload = json.loads(q.get(timeout=0.5))
+                except Exception:
+                    continue
+                if payload.get("event") == "chat_audio":
+                    found = payload["data"]
+            self.assertIsNotNone(found, "ack audio was not published")
+            self.assertEqual(found.get("audio_id"), "ACKID")
+        finally:
+            STATE.unsubscribe(q)
+
+
+if __name__ == "__main__":
+    unittest.main()

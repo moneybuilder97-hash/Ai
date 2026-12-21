@@ -1,0 +1,966 @@
+"""Local + Secure Remote web server for OMNI PC:
+- Warm persistent Gemini Live WebSocket for ultra-fast Google AI Studio voice
+- Automatic Always-On-Top floating window API
+- Mobile remote control API with QR code, 6-digit PIN pairing, and unbuffered SSE stream
+"""
+from __future__ import annotations
+
+import base64
+import http.client
+import json
+import mimetypes
+import os
+import queue
+import re
+import secrets
+import socket
+import ssl
+import struct
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+from collections import OrderedDict
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse
+
+from . import config, telemetry
+from .agent import Orchestrator
+from .control import PCController, is_dangerous
+from .remote import RemoteManager, render_qr_svg
+from .state import MODES, STATE
+
+WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+TOKEN = secrets.token_urlsafe(24)
+# Phone/LAN access is opt-in: set OMNI_ALLOW_LAN=1. Default = this PC only (127.0.0.1).
+LAN_ENABLED = os.environ.get("OMNI_ALLOW_LAN") == "1"
+BIND_HOST = "0.0.0.0" if LAN_ENABLED else "127.0.0.1"
+REMOTE = RemoteManager()
+
+QUICK = {
+    "VOLUME_UP", "VOLUME_DOWN", "MUTE", "PLAY_PAUSE", "NEXT", "PREV", "LOCK", "MINIMIZE_ALL", "SCREENSHOT",
+    "BRIGHTNESS_UP", "BRIGHTNESS_DOWN", "SLEEP", "RESTART", "SHUTDOWN",
+}
+
+_TLS_LOCAL = threading.local()
+_MODEL_COOLDOWN: dict[str, float] = {}
+_COOLDOWN_LOCK = threading.Lock()
+
+_AUDIO_CACHE: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
+_AUDIO_LOCK = threading.Lock()
+_AUDIO_CACHE_MAX = 24
+
+_LIVE_VOICE_MODELS = (
+    {"id": "gemini-3.8-live", "label": "Gemini 3.8 Live (Native Audio)", "desc": "Persistent real-time voice engine"},
+)
+
+
+_FLOAT_LOCK = threading.Lock()
+_FLOAT_PROC: subprocess.Popen | None = None
+
+
+def toggle_screen_float() -> bool:
+    """Open or close the floating live-screen window. Returns True when it is now open."""
+    global _FLOAT_PROC
+    with _FLOAT_LOCK:
+        if _FLOAT_PROC and _FLOAT_PROC.poll() is None:
+            _FLOAT_PROC.terminate()
+            _FLOAT_PROC = None
+            return False
+        _FLOAT_PROC = subprocess.Popen(
+            [sys.executable, "-m", "omni_pc.screenfloat"],
+            cwd=config.PC_DIR, stdin=subprocess.PIPE,
+        )
+        time.sleep(0.8)
+        if _FLOAT_PROC.poll() is not None:
+            _FLOAT_PROC = None
+            raise RuntimeError("floating window failed")
+        return True
+
+
+class Ctx:
+    controller: PCController
+    orch: Orchestrator
+    port: int = 0
+
+
+def _is_model_cooled_down(model_id: str) -> bool:
+    with _COOLDOWN_LOCK:
+        until = _MODEL_COOLDOWN.get(model_id, 0.0)
+        if until <= time.time():
+            _MODEL_COOLDOWN.pop(model_id, None)
+            return False
+        return True
+
+
+def _mark_model_cooldown(model_id: str, seconds: float) -> None:
+    with _COOLDOWN_LOCK:
+        _MODEL_COOLDOWN[model_id] = time.time() + max(30.0, seconds)
+
+
+def _parse_retry_seconds(err_msg: str, default: float = 600.0) -> float:
+    m = re.search(r"retry in\s+(?:(\d+)h)?(?:(\d+)m)?(?:([\d.]+)s)?", err_msg or "", re.I)
+    if m and any(m.groups()):
+        total = float(m.group(1) or 0) * 3600 + float(m.group(2) or 0) * 60 + float(m.group(3) or 0)
+        if total > 0:
+            return min(total, 1800.0)
+    return default
+
+
+def _get_conn(base_url: str, timeout: int = 35) -> tuple[http.client.HTTPConnection, str, tuple[str, str, int]]:
+    parsed = urllib.parse.urlparse(base_url)
+    scheme = (parsed.scheme or "https").lower()
+    host = parsed.hostname or "generativelanguage.googleapis.com"
+    port = parsed.port or (443 if scheme == "https" else 80)
+    prefix = parsed.path.rstrip("/")
+    key = (scheme, host, port)
+
+    conns = getattr(_TLS_LOCAL, "conns", None)
+    if conns is None:
+        conns = {}
+        _TLS_LOCAL.conns = conns
+
+    conn = conns.get(key)
+    if conn is None:
+        conn = (
+            http.client.HTTPSConnection(host, port, timeout=timeout)
+            if scheme == "https"
+            else http.client.HTTPConnection(host, port, timeout=timeout)
+        )
+        conns[key] = conn
+    return conn, prefix, key
+
+
+def _drop_conn(key: tuple[str, str, int]) -> None:
+    conns = getattr(_TLS_LOCAL, "conns", None)
+    if not conns:
+        return
+    conn = conns.pop(key, None)
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def _post_json_keepalive(base_url: str, path: str, payload: dict, headers: dict, timeout: int = 30) -> tuple[int, str]:
+    body = json.dumps(payload).encode("utf-8")
+    req_headers = {"Content-Type": "application/json", "Connection": "keep-alive", **headers}
+
+    for attempt in range(2):
+        conn, prefix, key = _get_conn(base_url, timeout=timeout)
+        try:
+            conn.request("POST", prefix + path, body=body, headers=req_headers)
+            resp = conn.getresponse()
+            raw = resp.read().decode("utf-8", "ignore")
+            return resp.status, raw
+        except (http.client.HTTPException, OSError):
+            _drop_conn(key)
+            if attempt == 1:
+                raise
+    raise RuntimeError("Keep-alive request failed.")
+
+
+def _wrap_pcm_as_wav(pcm: bytes, sample_rate: int = 24000, channels: int = 1, bits_per_sample: int = 16) -> bytes:
+    if pcm.startswith(b"RIFF") and len(pcm) > 44:
+        return pcm
+    byte_rate = sample_rate * channels * (bits_per_sample // 8)
+    block_align = channels * (bits_per_sample // 8)
+    data_size = len(pcm)
+    header = struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF", 36 + data_size, b"WAVE", b"fmt ", 16, 1,
+        channels, sample_rate, byte_rate, block_align, bits_per_sample,
+        b"data", data_size,
+    )
+    return header + pcm
+
+
+def _parse_sample_rate(mime_type: str) -> int:
+    m = re.search(r"rate=(\d+)", mime_type or "", re.I)
+    if m:
+        rate = int(m.group(1))
+        if 8000 <= rate <= 48000:
+            return rate
+    return 24000
+
+
+def _ws_send_frame(sock: ssl.SSLSocket, opcode: int, payload: bytes) -> None:
+    header = bytearray([0x80 | (opcode & 0x0F)])
+    n = len(payload)
+    if n < 126:
+        header.append(0x80 | n)
+    elif n < 65536:
+        header.append(0x80 | 126)
+        header.extend(struct.pack("!H", n))
+    else:
+        header.append(0x80 | 127)
+        header.extend(struct.pack("!Q", n))
+    mask = os.urandom(4)
+    header.extend(mask)
+    masked = bytes(b ^ mask[i & 3] for i, b in enumerate(payload))
+    sock.sendall(bytes(header) + masked)
+
+
+def _ws_read_exact(sock: ssl.SSLSocket, buf: bytearray, n: int) -> bytes:
+    while len(buf) < n:
+        chunk = sock.recv(max(4096, n - len(buf)))
+        if not chunk:
+            raise ConnectionError("WebSocket closed.")
+        buf.extend(chunk)
+    out = bytes(buf[:n])
+    del buf[:n]
+    return out
+
+
+def _ws_recv_frame(sock: ssl.SSLSocket, buf: bytearray) -> tuple[int, bytes]:
+    while True:
+        hdr = _ws_read_exact(sock, buf, 2)
+        opcode = hdr[0] & 0x0F
+        masked = (hdr[1] & 0x80) != 0
+        length = hdr[1] & 0x7F
+        if length == 126:
+            length = struct.unpack("!H", _ws_read_exact(sock, buf, 2))[0]
+        elif length == 127:
+            length = struct.unpack("!Q", _ws_read_exact(sock, buf, 8))[0]
+        mask = _ws_read_exact(sock, buf, 4) if masked else b""
+        payload = _ws_read_exact(sock, buf, length) if length > 0 else b""
+        if masked:
+            payload = bytes(b ^ mask[i & 3] for i, b in enumerate(payload))
+        if opcode == 0x9:
+            _ws_send_frame(sock, 0xA, payload)
+            continue
+        if opcode == 0xA:
+            continue
+        return opcode, payload
+
+
+class _LiveVoicePool:
+    """Maintains one warm, pre-connected Gemini Live WebSocket so voice replies start almost instantly."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._sock: ssl.SSLSocket | None = None
+        self._buf = bytearray()
+        self._sig: str = ""
+        self._turns: int = 0
+        self._last_used: float = 0.0
+
+    def _close_locked(self) -> None:
+        if self._sock is not None:
+            try:
+                _ws_send_frame(self._sock, 0x8, struct.pack("!H", 1000))
+            except Exception:
+                pass
+            try:
+                self._sock.close()
+            except Exception:
+                pass
+        self._sock = None
+        self._buf = bytearray()
+        self._sig = ""
+        self._turns = 0
+
+    def reset(self) -> None:
+        with self._lock:
+            self._close_locked()
+
+    def _connect_locked(self, model_id: str, voice_name: str, key: str, base_url: str) -> None:
+        self._close_locked()
+        parsed = urllib.parse.urlparse(base_url)
+        host = parsed.hostname or "generativelanguage.googleapis.com"
+        port = parsed.port or 443
+        ws_path = f"/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key={urllib.parse.quote(key)}"
+        ws_key = base64.b64encode(os.urandom(16)).decode("ascii")
+
+        raw_sock = socket.create_connection((host, port), timeout=10)
+        sock = ssl.create_default_context().wrap_socket(raw_sock, server_hostname=host)
+        sock.settimeout(12)
+
+        upgrade_req = (
+            f"GET {ws_path} HTTP/1.1\r\n"
+            f"Host: {host}\r\n"
+            f"Upgrade: websocket\r\n"
+            f"Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {ws_key}\r\n"
+            f"Sec-WebSocket-Version: 13\r\n\r\n"
+        ).encode("ascii")
+        sock.sendall(upgrade_req)
+
+        buf = bytearray()
+        while b"\r\n\r\n" not in buf:
+            chunk = sock.recv(4096)
+            if not chunk:
+                sock.close()
+                raise RuntimeError(f"Live API handshake failed ({model_id}).")
+            buf.extend(chunk)
+        hdr_end = buf.index(b"\r\n\r\n")
+        resp_hdr = bytes(buf[:hdr_end]).decode("latin-1", "ignore")
+        del buf[:hdr_end + 4]
+        status_line = resp_hdr.splitlines()[0] if resp_hdr else ""
+        if " 101 " not in status_line:
+            sock.close()
+            raise RuntimeError(f"Live API upgrade rejected ({model_id}): {status_line}")
+
+        setup_msg = {
+            "setup": {
+                "model": f"models/{model_id}",
+                "systemInstruction": {
+                    "parts": [{
+                        "text": (
+                            "You are a pure verbatim text-to-speech voice engine for OMNI AI. "
+                            "For every user message, read ONLY that exact latest text aloud quickly, warmly, and naturally "
+                            "in its original language (Bangla or English). Never add replies, greetings, or extra words."
+                        )
+                    }]
+                },
+                "generationConfig": {
+                    "responseModalities": ["AUDIO"],
+                    "speechConfig": {
+                        "voiceConfig": {
+                            "prebuiltVoiceConfig": {
+                                "voiceName": voice_name,
+                            }
+                        }
+                    },
+                },
+            }
+        }
+        _ws_send_frame(sock, 0x1, json.dumps(setup_msg).encode("utf-8"))
+
+        deadline = time.time() + 7.0
+        while time.time() < deadline:
+            op, payload = _ws_recv_frame(sock, buf)
+            if op == 0x8:
+                sock.close()
+                raise RuntimeError(f"Live API closed during setup ({model_id}).")
+            if op in (0x1, 0x2):
+                msg = json.loads(payload.decode("utf-8", "ignore"))
+                if "setupComplete" in msg:
+                    self._sock = sock
+                    self._buf = buf
+                    self._sig = f"{key}|{model_id}|{voice_name}|{base_url}"
+                    self._turns = 0
+                    self._last_used = time.time()
+                    return
+        sock.close()
+        raise RuntimeError(f"Live API setup timed out ({model_id}).")
+
+    def synthesize(self, clean_text: str, model_id: str, voice_name: str, key: str, base_url: str) -> tuple[bytes, str]:
+        sig = f"{key}|{model_id}|{voice_name}|{base_url}"
+        with self._lock:
+            for attempt in range(2):
+                stale = (
+                    self._sock is None
+                    or self._sig != sig
+                    or self._turns >= 14
+                    or (time.time() - self._last_used) > 120.0
+                )
+                if stale:
+                    self._connect_locked(model_id, voice_name, key, base_url)
+                assert self._sock is not None
+                try:
+                    self._sock.settimeout(12)
+                    client_msg = {
+                        "clientContent": {
+                            "turns": [{"role": "user", "parts": [{"text": clean_text}]}],
+                            "turnComplete": True,
+                        }
+                    }
+                    _ws_send_frame(self._sock, 0x1, json.dumps(client_msg).encode("utf-8"))
+
+                    pcm_chunks = bytearray()
+                    sample_rate = 24000
+                    deadline = time.time() + 14.0
+                    while time.time() < deadline:
+                        op, payload = _ws_recv_frame(self._sock, self._buf)
+                        if op == 0x8:
+                            raise ConnectionError("Live API closed socket.")
+                        if op not in (0x1, 0x2):
+                            continue
+                        msg = json.loads(payload.decode("utf-8", "ignore"))
+                        sc = msg.get("serverContent") or {}
+                        mt = sc.get("modelTurn") or {}
+                        for p in mt.get("parts") or []:
+                            inline = p.get("inlineData") or p.get("inline_data")
+                            if inline and inline.get("data"):
+                                mime = str(inline.get("mimeType") or inline.get("mime_type") or "")
+                                if mime:
+                                    sample_rate = _parse_sample_rate(mime)
+                                pcm_chunks.extend(base64.b64decode(inline["data"]))
+                        if sc.get("turnComplete"):
+                            inter_status = str(sc.get("interactionStatus") or "IDLE").upper()
+                            if inter_status in ("IDLE", ""):
+                                break
+
+                    if not pcm_chunks:
+                        raise RuntimeError(f"Live API returned no audio ({model_id}).")
+                    self._turns += 1
+                    self._last_used = time.time()
+                    return _wrap_pcm_as_wav(bytes(pcm_chunks), sample_rate=sample_rate), "audio/wav"
+                except Exception:
+                    self._close_locked()
+                    if attempt == 1:
+                        raise
+        raise RuntimeError("Live voice synthesis failed.")
+
+    def prewarm_async(self) -> None:
+        def worker():
+            key = config.api_key()
+            if not key:
+                return
+            base = config.get("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com").rstrip("/")
+            model = config.tts_model()
+            if "live" not in model.lower():
+                return  # REST TTS needs no warm socket
+            voice = config.tts_voice()
+            with self._lock:
+                try:
+                    self._connect_locked(model, voice, key, base)
+                except Exception:
+                    self._close_locked()
+
+        threading.Thread(target=worker, daemon=True).start()
+
+
+_LIVE_POOL = _LiveVoicePool()
+
+
+def _synthesize_via_rest_tts(
+    clean_text: str,
+    candidate_model: str,
+    voice_name: str,
+    style: str,
+    key: str,
+    base: str,
+) -> tuple[bytes, str]:
+    path = f"/v1beta/models/{candidate_model}:generateContent"
+    last_err = f"REST TTS failed ({candidate_model})"
+    for include_style in (True, False):
+        part: dict = {"text": clean_text}
+        if include_style and style:
+            part["speechMetadata"] = {"style": style}
+
+        body = {
+            "contents": [{"role": "user", "parts": [part]}],
+            "generationConfig": {
+                "responseModalities": ["AUDIO"],
+                "speechConfig": {
+                    "voiceConfig": {
+                        "prebuiltVoiceConfig": {
+                            "voiceName": voice_name,
+                        }
+                    }
+                },
+            },
+        }
+        status, raw_text = _post_json_keepalive(
+            base, path, body, {"x-goog-api-key": key}, timeout=20,
+        )
+        if status == 200:
+            raw = json.loads(raw_text)
+            parts = raw["candidates"][0]["content"]["parts"]
+            for p in parts:
+                inline = p.get("inlineData") or p.get("inline_data")
+                if inline and inline.get("data"):
+                    audio_bytes = base64.b64decode(inline["data"])
+                    mime = str(inline.get("mimeType") or inline.get("mime_type") or "audio/wav")
+                    if "wav" in mime.lower() or audio_bytes.startswith(b"RIFF"):
+                        return audio_bytes, "audio/wav"
+                    if "mpeg" in mime.lower() or "mp3" in mime.lower():
+                        return audio_bytes, "audio/mpeg"
+                    if "ogg" in mime.lower():
+                        return audio_bytes, "audio/ogg"
+                    return _wrap_pcm_as_wav(audio_bytes, sample_rate=_parse_sample_rate(mime)), "audio/wav"
+            raise RuntimeError(f"Model {candidate_model} returned no audio.")
+
+        try:
+            err_msg = json.loads(raw_text)["error"]["message"]
+        except Exception:
+            err_msg = raw_text[:200]
+        last_err = f"HTTP {status}: {err_msg}"
+
+        if status == 400 and include_style:
+            continue
+        if status == 429:
+            _mark_model_cooldown(candidate_model, _parse_retry_seconds(err_msg, 900.0))
+            raise RuntimeError(last_err)
+        if status == 404:
+            _mark_model_cooldown(candidate_model, 1800.0)
+            raise RuntimeError(last_err)
+        raise RuntimeError(last_err)
+
+    raise RuntimeError(last_err)
+
+
+def synthesize_gemini_tts(
+    text: str,
+    model: str | None = None,
+    voice: str | None = None,
+    style: str | None = None,
+) -> tuple[bytes, str]:
+    key = config.api_key()
+    if not key:
+        raise RuntimeError("NO_KEY")
+
+    clean_text = re.sub(r"[*_#`~]+", " ", str(text or "")).strip()
+    clean_text = re.sub(r"https?://\S+", "", clean_text).strip()
+    clean_text = re.sub(r"\s+", " ", clean_text)[:1200]
+    if not clean_text:
+        raise RuntimeError("Empty text for TTS.")
+
+    base = config.get("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com").rstrip("/")
+    chosen_model = (model or config.tts_model()).removeprefix("models/").strip()
+    chosen_voice = (voice or config.tts_voice()).strip() or "Fenrir"
+    chosen_style = (style or "warm, natural, human, clear and brisk").strip()
+
+    ordered_models: list[str] = []
+    for m in (
+        chosen_model,
+        "gemini-3.8-flash-lite-tts",
+        "gemini-3.8-flash-tts",
+        "gemini-3.8-live",
+    ):
+        if m and m not in ordered_models:
+            ordered_models.append(m)
+
+    active_pass = [m for m in ordered_models if not _is_model_cooled_down(m)]
+    if not active_pass:
+        active_pass = ["gemini-3.8-flash-lite-tts", "gemini-3.8-live"]
+
+    errors: list[str] = []
+    for candidate_model in active_pass:
+        try:
+            if "live" in candidate_model.lower():
+                return _LIVE_POOL.synthesize(clean_text, candidate_model, chosen_voice, key, base)
+            return _synthesize_via_rest_tts(clean_text, candidate_model, chosen_voice, chosen_style, key, base)
+        except Exception as e:
+            err_s = str(e)
+            errors.append(f"{candidate_model}: {err_s[:100]}")
+            if "429" in err_s or "quota" in err_s.lower():
+                _mark_model_cooldown(candidate_model, _parse_retry_seconds(err_s, 600.0))
+            elif "404" in err_s or "rejected" in err_s.lower():
+                _mark_model_cooldown(candidate_model, 1800.0)
+            continue
+
+    raise RuntimeError(" | ".join(errors) or "Google AI Studio voice unavailable.")
+
+
+def cache_tts_audio(text: str, style: str | None = None) -> str | None:
+    try:
+        audio_bytes, mime = synthesize_gemini_tts(text, style=style)
+    except Exception as e:
+        STATE.log("VOICE", f"Audio skipped: {str(e)[:120]}")
+        return None
+    audio_id = secrets.token_urlsafe(10)
+    with _AUDIO_LOCK:
+        _AUDIO_CACHE[audio_id] = (audio_bytes, mime)
+        while len(_AUDIO_CACHE) > _AUDIO_CACHE_MAX:
+            _AUDIO_CACHE.popitem(last=False)
+    return audio_id
+
+
+def make_handler(ctx: Ctx):
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        server_version = "OmniPC"
+
+        def log_message(self, *a):
+            pass
+
+        def _is_local_client(self) -> bool:
+            ip = self.client_address[0] if self.client_address else ""
+            if ip not in ("127.0.0.1", "::1"):
+                return False
+            if self.headers.get("CF-Connecting-IP") or self.headers.get("X-Forwarded-For"):
+                return False
+            return True
+
+        def _host_ok(self) -> bool:
+            """Block DNS-rebinding: only accept our own host names."""
+            host = (self.headers.get("Host") or "").strip().lower()
+            if host.startswith("["):
+                name = host[1:].split("]")[0]
+            else:
+                name = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+            if name in ("localhost", "127.0.0.1", "::1"):
+                return True
+            if name.endswith(".trycloudflare.com"):
+                return True
+            if LAN_ENABLED and re.fullmatch(r"(10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)", name):
+                return True
+            return False
+
+        def _origin_ok(self) -> bool:
+            origin = self.headers.get("Origin")
+            if not origin:
+                return True
+            return urlparse(origin).netloc.lower() == (self.headers.get("Host") or "").strip().lower()
+
+        def _extract_token(self) -> str:
+            tok = self.headers.get("X-Omni-Token") or self.path.partition("token=")[2].split("&")[0]
+            if not tok:
+                tok = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+            return tok.strip()
+
+        def _auth_any(self) -> bool:
+            tok = self._extract_token()
+            if not tok:
+                return False
+            if secrets.compare_digest(tok, TOKEN):
+                return True
+            return REMOTE.is_valid_token(tok)
+
+        def _auth_local_only(self) -> bool:
+            tok = self._extract_token()
+            return self._is_local_client() and bool(tok and secrets.compare_digest(tok, TOKEN))
+
+        def _json(self, obj, code: int = 200) -> None:
+            body = json.dumps(obj, ensure_ascii=False).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _body(self) -> dict:
+            n = int(self.headers.get("Content-Length") or 0)
+            if n <= 0 or n > 200_000:
+                return {}
+            try:
+                return json.loads(self.rfile.read(n).decode("utf-8"))
+            except Exception:
+                return {}
+
+        def _client_ip(self) -> str:
+            peer = self.client_address[0] if self.client_address else "unknown"
+            # Forwarding headers are only trusted when the request really comes from our own tunnel process.
+            if peer in ("127.0.0.1", "::1"):
+                return self.headers.get("CF-Connecting-IP") or peer
+            return peer
+
+        def do_GET(self):  # noqa: N802
+            path = urlparse(self.path).path
+            if not self._host_ok():
+                return self._json({"error": "bad host"}, 403)
+            if path.startswith("/api/"):
+                if not self._origin_ok():
+                    return self._json({"error": "unauthorized"}, 401)
+                if path == "/api/token":
+                    if self._is_local_client():
+                        return self._json({"token": TOKEN, "is_remote": False})
+                    return self._json({"error": "pairing required", "is_remote": True}, 401)
+                if not self._auth_any():
+                    return self._json({"error": "unauthorized"}, 401)
+                if path.startswith("/api/audio/"):
+                    aid = path.removeprefix("/api/audio/").strip()
+                    with _AUDIO_LOCK:
+                        item = _AUDIO_CACHE.get(aid)
+                    if not item:
+                        return self._json({"error": "audio expired"}, 404)
+                    audio_bytes, mime = item
+                    self.send_response(200)
+                    self.send_header("Content-Type", mime)
+                    self.send_header("Content-Length", str(len(audio_bytes)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(audio_bytes)
+                    return None
+                if path == "/api/state":
+                    snap = STATE.snapshot()
+                    snap["has_key"] = bool(config.api_key())
+                    snap["tts_model"] = config.tts_model()
+                    snap["tts_voice"] = config.tts_voice()
+                    snap["is_remote"] = not self._is_local_client()
+                    return self._json(snap)
+                if path == "/api/voices":
+                    all_models = list(_LIVE_VOICE_MODELS) + list(config.GEMINI_TTS_MODELS)
+                    return self._json({
+                        "models": all_models,
+                        "voices": config.GEMINI_PREBUILT_VOICES,
+                        "model": config.tts_model(),
+                        "voice": config.tts_voice(),
+                    })
+                if path == "/api/remote/info":
+                    if not self._auth_local_only():
+                        return self._json({"error": "desktop only"}, 403)
+                    return self._json(REMOTE.info())
+                if path == "/api/remote/qr":
+                    if not self._auth_local_only():
+                        return self._json({"error": "desktop only"}, 403)
+                    svg = render_qr_svg(REMOTE.info()["pair_url"])
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/svg+xml")
+                    self.send_header("Content-Length", str(len(svg)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(svg)
+                    return None
+                if path == "/api/window/pos":
+                    if not self._auth_local_only():
+                        return self._json({"error": "desktop only"}, 403)
+                    pos = ctx.controller.get_window_pos()
+                    return self._json({"ok": pos is not None, "x": pos[0] if pos else 0, "y": pos[1] if pos else 0})
+                if path == "/api/screen":
+                    png = ctx.controller.be.screenshot_png(960)
+                    if not png:
+                        return self._json({"error": "capture unavailable"}, 503)
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/png")
+                    self.send_header("Content-Length", str(len(png)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(png)
+                    return None
+                if path == "/api/telemetry":
+                    return self._json(telemetry.read())
+                if path == "/api/stream":
+                    return self._stream()
+                return self._json({"error": "not found"}, 404)
+            return self._static(path)
+
+        def _static(self, path: str) -> None:
+            if path in ("", "/"):
+                path = "/index.html"
+            full = os.path.normpath(os.path.join(WEB_DIR, path.lstrip("/")))
+            if os.path.commonpath([full, WEB_DIR]) != WEB_DIR or not os.path.isfile(full):
+                return self._json({"error": "not found"}, 404)
+            with open(full, "rb") as f:
+                data = f.read()
+            if path == "/index.html":
+                if self._is_local_client():
+                    tok = (urllib.parse.parse_qs(urlparse(self.path).query).get("token") or [""])[0]
+                    if not (tok and secrets.compare_digest(tok, TOKEN)):
+                        return self._json({"error": "unauthorized — open OMNI PC with START_OMNI_PC.bat"}, 401)
+                    data = data.replace(b"__OMNI_TOKEN__", TOKEN.encode())
+                    inject = b"<script>window.__OMNI_REMOTE__ = false;</script></head>"
+                else:
+                    data = data.replace(b"__OMNI_TOKEN__", b"")
+                    inject = b"<script>window.__OMNI_REMOTE__ = true;</script></head>"
+                data = data.replace(b"</head>", inject, 1)
+            ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
+            # Never cache HTML, JS, or CSS so updates apply immediately without stale browser cache
+            no_cache = path in ("/index.html", "/app.js", "/style.css")
+            self.send_response(200)
+            self.send_header("Content-Type", ctype + ("; charset=utf-8" if ctype.startswith("text") or "javascript" in ctype else ""))
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store, must-revalidate" if no_cache else "max-age=3600")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _stream(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store, no-transform")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            q = STATE.subscribe()
+            try:
+                self.wfile.write((":" + (" " * 2048) + "\n: hello\n\n").encode("utf-8"))
+                self.wfile.flush()
+                while True:
+                    try:
+                        payload = q.get(timeout=5)
+                        self.wfile.write(b"data: " + payload.encode("utf-8") + b"\n\n")
+                    except queue.Empty:
+                        self.wfile.write(b": ping\n\n")
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            finally:
+                STATE.unsubscribe(q)
+            self.close_connection = True
+
+        def do_POST(self):  # noqa: N802
+            path = urlparse(self.path).path
+            if not self._host_ok():
+                return self._json({"error": "bad host"}, 403)
+            if not self._origin_ok():
+                return self._json({"error": "unauthorized"}, 401)
+            data = self._body()
+
+            if path == "/api/remote/pair":
+                ok, new_tok, err = REMOTE.verify_pin_and_create_session(data.get("pin", ""), self._client_ip())
+                if ok:
+                    STATE.log("REMOTE", f"Mobile connected from {self._client_ip()}")
+                    return self._json({"ok": True, "token": new_tok})
+                return self._json({"ok": False, "error": err}, 401)
+
+            if path == "/api/key":
+                if not self._auth_local_only():
+                    return self._json({"error": "desktop only"}, 403)
+                key = str(data.get("key", "")).strip()
+                if len(key) < 20 or " " in key:
+                    return self._json({"ok": False, "error": "Invalid API key format."}, 400)
+                config.save_key(key)
+                with _COOLDOWN_LOCK:
+                    _MODEL_COOLDOWN.clear()
+                _LIVE_POOL.reset()
+                _LIVE_POOL.prewarm_async()
+                STATE.has_key = True
+                STATE.publish("state", {"has_key": True})
+                return self._json({"ok": True, "token": TOKEN})
+
+            if not self._auth_any():
+                return self._json({"error": "unauthorized"}, 401)
+
+            if path == "/api/remote/refresh-pin":
+                if not self._auth_local_only():
+                    return self._json({"error": "desktop only"}, 403)
+                REMOTE.refresh_pin(revoke_sessions=bool(data.get("revoke", False)))
+                info = REMOTE.info()
+                STATE.publish("remote", info)
+                return self._json(info)
+
+            if path == "/api/remote/tunnel":
+                if not self._auth_local_only():
+                    return self._json({"error": "desktop only"}, 403)
+                action = str(data.get("action", "start")).lower()
+                if action == "stop":
+                    REMOTE.stop_tunnel(lambda inf: STATE.publish("remote", inf))
+                else:
+                    REMOTE.start_tunnel_async(lambda inf: STATE.publish("remote", inf))
+                return self._json(REMOTE.info())
+
+            if path == "/api/window/float":
+                if not self._auth_local_only():
+                    return self._json({"error": "desktop only"}, 403)
+                enabled = bool(data.get("enabled", True))
+                w = int(data.get("width", 350))
+                h = int(data.get("height", 470))
+                ok = ctx.controller.set_floating_mode(enabled, width=w, height=h)
+                STATE.publish("window_mode", {"float": enabled, "topmost": enabled})
+                return self._json({"ok": ok, "float": enabled})
+
+            if path == "/api/window/pin":
+                if not self._auth_local_only():
+                    return self._json({"error": "desktop only"}, 403)
+                enabled = bool(data.get("enabled", True))
+                ok = ctx.controller.set_topmost(enabled)
+                STATE.publish("window_mode", {"topmost": enabled})
+                return self._json({"ok": ok, "topmost": enabled})
+
+            if path == "/api/window/move":
+                if not self._auth_local_only():
+                    return self._json({"error": "desktop only"}, 403)
+                ok = ctx.controller.move_window(int(data.get("x", 0)), int(data.get("y", 0)))
+                return self._json({"ok": ok})
+
+            if path == "/api/screen/float":
+                if not self._auth_local_only():
+                    return self._json({"error": "desktop only"}, 403)
+                try:
+                    return self._json({"ok": True, "open": toggle_screen_float()})
+                except Exception as e:
+                    STATE.log("ERROR", str(e))
+                    return self._json({"ok": False, "error": str(e)})
+
+            if path == "/api/voice":
+                model = data.get("model")
+                voice = data.get("voice")
+                config.save_voice_settings(
+                    model=str(model) if model is not None else None,
+                    voice=str(voice) if voice is not None else None,
+                )
+                _LIVE_POOL.reset()
+                _LIVE_POOL.prewarm_async()
+                saved = {"model": config.tts_model(), "voice": config.tts_voice()}
+                STATE.publish("voice", saved)
+                STATE.log("VOICE", f"Switched to {saved['model']} • {saved['voice']}")
+                return self._json({"ok": True, **saved})
+
+            if path == "/api/tts":
+                text = str(data.get("text", "")).strip()
+                if not text:
+                    return self._json({"ok": False, "error": "Empty text."}, 400)
+                model = str(data["model"]) if data.get("model") else None
+                voice = str(data["voice"]) if data.get("voice") else None
+                style = str(data["style"]) if data.get("style") else None
+                try:
+                    audio_bytes, mime = synthesize_gemini_tts(text, model=model, voice=voice, style=style)
+                    self.send_response(200)
+                    self.send_header("Content-Type", mime)
+                    self.send_header("Content-Length", str(len(audio_bytes)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(audio_bytes)
+                    return None
+                except RuntimeError as e:
+                    err_text = str(e)
+                    STATE.log("VOICE", err_text[:180])
+                    code = 400 if err_text == "NO_KEY" else 502
+                    return self._json({"ok": False, "error": err_text}, code)
+
+            if path == "/api/command":
+                text = str(data.get("text", "")).strip()
+                mode = data.get("mode")
+                if not text:
+                    return self._json({"ok": False, "error": "empty"}, 400)
+                ok = ctx.orch.submit(text, mode if mode in MODES else None)
+                return self._json({"ok": ok, "busy": not ok})
+            if path == "/api/stop":
+                ctx.orch.stop()
+                return self._json({"ok": True})
+            if path == "/api/mode":
+                STATE.set_mode(str(data.get("mode", "")))
+                return self._json({"ok": True})
+            if path == "/api/visual":
+                v = str(data.get("visual", ""))
+                if v in ("LISTENING", "WAKE", "SPEAKING") and not STATE.busy:
+                    STATE.set_visual(v, {"LISTENING": "Listening", "SPEAKING": "Speaking", "WAKE": "Standby"}[v])
+                return self._json({"ok": True})
+            if path == "/api/approve":
+                ok = ctx.orch.resolve_approval(str(data.get("id", "")), bool(data.get("ok")))
+                return self._json({"ok": ok})
+            if path == "/api/quick":
+                return self._quick(str(data.get("action", "")).upper(), data)
+            return self._json({"error": "not found"}, 404)
+
+        def _quick(self, action: str, data: dict) -> None:
+            if action == "SET_VOLUME":
+                act = {"action": "SET_VOLUME", "percent": int(data.get("percent", 50))}
+            elif action == "OPEN_APP":
+                act = {"action": "OPEN_APP", "name": str(data.get("name", ""))}
+            elif action == "OPEN_URL":
+                act = {"action": "OPEN_URL", "url": str(data.get("url", ""))}
+            elif action in QUICK:
+                act = {"action": "SYSTEM", "command": action}
+            else:
+                return self._json({"ok": False, "error": "unknown quick action"}, 400)
+            reason = is_dangerous(act)
+            if reason and not data.get("confirmed"):
+                return self._json({"ok": False, "needs_confirm": True, "reason": reason})
+            try:
+                out = ctx.controller.execute(act)
+                STATE.log("QUICK", out)
+                return self._json({"ok": True, "result": out})
+            except Exception as e:
+                STATE.log("ERROR", str(e))
+                return self._json({"ok": False, "error": str(e)}, 500)
+
+    return Handler
+
+
+def start(ctx: Ctx, port: int = 0) -> ThreadingHTTPServer:
+    def _auto_float(enabled: bool) -> None:
+        ctx.controller.set_floating_mode(enabled, width=350, height=470)
+        STATE.publish("window_mode", {"float": enabled, "topmost": enabled})
+
+    ctx.orch.tts_fn = cache_tts_audio
+    ctx.orch.float_fn = _auto_float
+
+    ThreadingHTTPServer.daemon_threads = True
+    try:
+        srv = ThreadingHTTPServer((BIND_HOST, port), make_handler(ctx))
+    except OSError:
+        srv = ThreadingHTTPServer((BIND_HOST, 0), make_handler(ctx))
+    ctx.port = srv.server_address[1]
+    REMOTE.set_port(ctx.port)
+
+    _LIVE_POOL.prewarm_async()
+
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
