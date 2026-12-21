@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#040A0C">
 <title>OMNI PC — Autonomous Desktop Agent</title>
-<link rel="stylesheet" href="/style.css?v=20261221_13">
+<link rel="stylesheet" href="/style.css?v=20261221_14">
 </head>
 <body>
 <div id="phone">
@@ -58,6 +58,9 @@
   <button type="button" class="audio-unlock-banner" id="audioUnlockBanner" hidden>
     🔊 ফোনে ওমনির কণ্ঠ ও সাউন্ড চালু করতে এখানে ট্যাপ করুন
   </button>
+
+  <!-- Live clock (Jarvis-style) -->
+  <div class="hud-clock-bar" id="hudClockBar"><span id="hudClock">--:--:--</span></div>
 
   <!-- FULL-SCREEN PC WORKSPACE -->
   <main class="hud-viewport">
@@ -477,6 +480,6 @@
 </div>
 
 <script>window.__OMNI_TOKEN__ = "__OMNI_TOKEN__";</script>
-<script src="/app.js?v=20261221_13"></script>
+<script src="/app.js?v=20261221_14"></script>
 </body>
 </html>

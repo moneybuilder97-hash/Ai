@@ -963,6 +963,73 @@ class TestPhase8FollowUp(Base):
             self.assertIn(marker, css)
 
 
+class TestVisitClockNews(Base):
+    """Returning-visit memory (minutes to a year), Jarvis clock, short Bangla
+    spoken news summary with the rest as on-screen headlines."""
+
+    def _read(self, rel):
+        import pathlib as _pl
+        return (_pl.Path(__file__).resolve().parent.parent / "omni_pc" / "web" / rel).read_text(encoding="utf-8")
+
+    def test_visit_gap_formatting(self):
+        now = 1767225600
+        self.assertIn("২ ঘণ্টা আগে", task_memory.visit_gap_line(now - 2 * 3600, now))
+        self.assertIn("৩ দিন আগে", task_memory.visit_gap_line(now - 3 * 86400, now))
+        self.assertIn("১ মাস আগে", task_memory.visit_gap_line(now - 40 * 86400, now))
+        self.assertIn("১ বছর", task_memory.visit_gap_line(now - 400 * 86400, now))
+        self.assertIn("আবার স্বাগতম Sir।", task_memory.visit_gap_line(now - 86400, now))
+        self.assertEqual(task_memory.visit_gap_line(now - 30, now), "")   # just reloaded
+        self.assertEqual(task_memory.visit_gap_line(0, now), "")          # first ever visit
+        self.assertEqual(task_memory.format_gap_bangla(45 * 60), "৪৫ মিনিট আগে")
+        when = task_memory.format_when_bangla(now - 86400)
+        self.assertIn("ডিসেম্বর", when)
+
+    def test_touch_visit_roundtrip(self):
+        path = os.path.join(tempfile.mkdtemp(), "mem.json")
+        mem = task_memory.TaskMemory(path)
+        self.assertEqual(mem.previous_visit(), 0)
+        self.assertEqual(mem.touch_visit(), 0)
+        self.assertGreater(mem.previous_visit(), 0)
+        prev = int(time.time()) - 3 * 86400
+        mem._data["last_seen"] = prev
+        mem._save()
+        mem2 = task_memory.TaskMemory(path)
+        self.assertEqual(mem2.previous_visit(), prev)
+        self.assertEqual(mem2.touch_visit(), prev)  # returns the OLD stamp, then stamps now
+
+    def test_startup_brief_includes_visit_line_before_news(self):
+        mem = task_memory.TaskMemory(os.path.join(tempfile.mkdtemp(), "mem.json"))
+        mem._data["last_seen"] = int(time.time()) - 3 * 86400
+        mem._save()
+        items = [{"title": "Big story today", "source": "Al Jazeera",
+                  "link": "https://example.com/a", "summary": "s"}]
+        with mock.patch.object(server, "MEMORY", mem), \
+                mock.patch.object(server, "_VISIT_PREV_TS", None), \
+                mock.patch.object(server.news, "fetch_top_news", return_value=[dict(x) for x in items]), \
+                mock.patch.object(server, "_bangla_news_brief",
+                                  return_value={"speech_text": "আজকের প্রধান খবর বলছি Sir।", "titles_bn": ["বড় খবর"]}), \
+                mock.patch.dict(os.environ, {"OMNI_STARTUP_BRIEF": "1", "OMNI_STARTUP_NEWS": "1"}):
+            payload = server.build_startup_brief(include_news=True, complete=True)
+        self.assertIn("৩ দিন আগে", payload["visit_line"])
+        speech = payload["speech_text"]
+        self.assertLess(speech.index("৩ দিন আগে"), speech.index("আজকের প্রধান খবর"))
+        self.assertEqual(payload["news"][0]["title_bn"], "বড় খবর")  # rest stays as headlines
+
+    def test_news_prompt_short_summary_and_clock_ui(self):
+        import pathlib as _pl
+        server_src = _pl.Path(server.__file__).read_text(encoding="utf-8")
+        self.assertIn("৩-৪ বাক্যে", server_src)   # spoken summary stays short
+        self.assertIn("screen-এর headline-এ যাবে", server_src)
+        html = self._read("index.html")
+        self.assertIn("hudClock", html)
+        self.assertRegex(html, r"/app\.js\?v=\d+_\d+")
+        js = self._read("app.js")
+        for marker in ("updateHudClock", "bnDigits", "visit_line"):
+            self.assertIn(marker, js)
+        css = self._read("style.css")
+        self.assertIn(".hud-clock-bar", css)
+
+
 class TestPromptsAndSpeed(Base):
     def test_never_refuse_rule_in_both_modes(self):
         for mode, only_marker, other_marker in (

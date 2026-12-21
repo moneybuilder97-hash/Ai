@@ -31,6 +31,7 @@ from .agent import Orchestrator
 from .control import PCController, is_dangerous
 from .remote import RemoteManager, render_qr_svg
 from .state import MODES, STATE
+from . import task_memory
 from .task_memory import MEMORY
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
@@ -676,6 +677,36 @@ def transcribe_audio(audio_bytes: bytes, mime: str) -> str:
 _STARTUP_LOCK = threading.RLock()
 _STARTUP_CACHE: dict | None = None
 _STARTUP_THREAD: threading.Thread | None = None
+_VISIT_TOUCHED = False
+_VISIT_PREV_TS: int | None = None
+
+
+def _touch_visit_once() -> None:
+    """Stamp this launch as a visit exactly once; keeps the PREVIOUS visit's
+    timestamp so the brief can say how long Sir was away."""
+    global _VISIT_PREV_TS, _VISIT_TOUCHED
+    if _VISIT_TOUCHED:
+        return
+    _VISIT_TOUCHED = True
+    try:
+        _VISIT_PREV_TS = MEMORY.touch_visit()
+    except Exception:
+        _VISIT_PREV_TS = None
+
+
+def _startup_visit_line() -> str:
+    prev = _VISIT_PREV_TS
+    if not isinstance(prev, int):
+        try:
+            prev = MEMORY.previous_visit()
+        except Exception:
+            prev = 0
+    if not isinstance(prev, int):
+        return ""
+    try:
+        return task_memory.visit_gap_line(prev)
+    except Exception:
+        return ""
 
 
 def _startup_setting_value(value, default=None):
@@ -721,8 +752,7 @@ def _bangla_news_brief(items: list[dict]) -> dict | None:
         listing_lines.append(f"{i}. [{it.get('source', '')}] {it.get('title', '')} — {it.get('summary', '')}"[:300])
     prompt = ("তুমি Omni-র বাংলা সংবাদ পাঠক। নিচের আজকের শিরোনামগুলো পড়ে শুধু JSON দাও, কোনো ব্যাখ্যা নয়: "
               "{\"speech_text\": \"...\", \"titles_bn\": [\"...\"]}। "
-              "speech_text হবে পরিষ্কার বাংলায় মুখে বলার মতো করে লেখা — প্রতি খবরে ১-২ বাক্য, source-এর নাম বাংলায় বলবে, "
-              "মোট ৪৫-৬০ সেকেন্ডে বলা যায় এমন দৈর্ঘ্য; সরাসরি প্রথম খবর দিয়েই শুরু করবে, সালাম বা ভূমিকা নয়। "
+              "speech_text হবে পরিষ্কার বাংলায় মুখে বলার মতো সংক্ষিপ্ত সারাংশ — সবচেয়ে গুরুত্বপূর্ণ ২-৩টা খবর মোট ৩-৪ বাক্যে source-এর নামসহ বলবে (প্রায় ২৫-৩৫ সেকেন্ডে বলা যায় এমন), বাকি খবরগুলো মুখে বলবে না (সেগুলো screen-এর headline-এ যাবে); সরাসরি খবর দিয়েই শুরু করবে, সালাম বা ভূমিকা নয়। "
               "titles_bn হবে প্রতিটা শিরোনামের স্বাভাবিক বাংলা অনুবাদ, একই ক্রমে।\n" + "\n".join(listing_lines))
     base = config.get("GEMINI_BASE_URL", "https://generativelanguage.googleapis.com").rstrip("/")
     payload = {"contents": [{"role": "user", "parts": [{"text": prompt}]}],
@@ -765,13 +795,14 @@ def build_startup_brief(include_news: bool = True, complete: bool = True) -> dic
     settings = config.startup_settings()
     generated_at = time.strftime("%H:%M:%S")
     if not settings.get("brief"):
-        return {"id": "disabled", "enabled": False, "complete": True, "reminder": "",
+        return {"id": "disabled", "enabled": False, "complete": True, "reminder": "", "visit_line": "",
                 "speech_text": "", "news": [], "settings": settings, "generated_at": generated_at}
     try:
         task = MEMORY.last_unfinished() or {}
     except Exception:
         task = {}
     reminder = _startup_reminder(task)
+    visit_line = _startup_visit_line()
     items: list[dict] = []
     if settings.get("news") and include_news:
         try:
@@ -790,7 +821,14 @@ def build_startup_brief(include_news: bool = True, complete: bool = True) -> dic
                     "published": str(it.get("published", "") or "")[:60],
                     "summary": str(it.get("summary", "") or "")[:180],
                 })
-    parts = ["মুবারক Sir, Omni হাজির।"]
+    _hour = time.localtime().tm_hour
+    _greet = ("শুভ সকাল Sir, Omni হাজির।" if 5 <= _hour < 12 else
+              "শুভ দুপুর Sir, Omni হাজির।" if 12 <= _hour < 17 else
+              "শুভ সন্ধ্যা Sir, Omni হাজির।" if 17 <= _hour < 21 else
+              "শুভ রাত্রি Sir, Omni হাজির।")
+    parts = [_greet]
+    if visit_line:
+        parts.append(visit_line)
     if reminder:
         parts.append(reminder)
     if settings.get("news"):
@@ -812,6 +850,7 @@ def build_startup_brief(include_news: bool = True, complete: bool = True) -> dic
     speech = " ".join(parts)
     brief_id = hashlib.sha1((speech + "|" + generated_at).encode("utf-8", "ignore")).hexdigest()[:12]
     return {"id": brief_id, "enabled": True, "complete": bool(complete), "reminder": reminder,
+            "visit_line": visit_line,
             "speech_text": speech, "news": items, "settings": settings, "generated_at": generated_at}
 
 
@@ -848,7 +887,7 @@ def _refresh_startup_brief() -> dict:
         payload = build_startup_brief(include_news=True, complete=True)
     except Exception:
         payload = {"id": "empty", "enabled": True, "complete": True, "reminder": "",
-                   "speech_text": "মুবারক Sir, Omni হাজির।", "news": [],
+                   "visit_line": "", "speech_text": "মুবারক Sir, Omni হাজির।", "news": [],
                    "settings": config.startup_settings(), "generated_at": time.strftime("%H:%M:%S")}
     with _STARTUP_LOCK:
         _STARTUP_CACHE = payload
@@ -865,6 +904,7 @@ def ensure_startup_brief_async() -> None:
     global _STARTUP_THREAD
     if os.environ.get("OMNI_SKIP_STARTUP_BRIEF") == "1":
         return
+    _touch_visit_once()
     with _STARTUP_LOCK:
         if _STARTUP_CACHE and _STARTUP_CACHE.get("complete"):
             return
@@ -1294,6 +1334,10 @@ def make_handler(ctx: Ctx):
                 mode = data.get("mode")
                 if not text:
                     return self._json({"ok": False, "error": "empty"}, 400)
+                try:
+                    MEMORY.touch_visit()
+                except Exception:
+                    pass
                 # While a goal is running this STEERS it (stop/replace/queue/answer)
                 # instead of rejecting the command as busy.
                 res = ctx.orch.submit_rich(text, mode if mode in MODES else None)

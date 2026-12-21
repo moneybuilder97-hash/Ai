@@ -1716,6 +1716,20 @@
     }[tag] || tag));
   }
 
+  // Jarvis-style live clock: Bangla daypart + time + date, ticking every second.
+  const BN_MONTHS_JS = ["জানুয়ারি", "ফেব্রুয়ারি", "মার্চ", "এপ্রিল", "মে", "জুন", "জুলাই", "আগস্ট", "সেপ্টেম্বর", "অক্টোবর", "নভেম্বর", "ডিসেম্বর"];
+  function bnDigits(s) { return String(s).replace(/[0-9]/g, (d) => "০১২৩৪৫৬৭৮৯"[Number(d)]); }
+  function bnDaypart(h) { return h >= 5 && h < 12 ? "সকাল" : h >= 12 && h < 17 ? "দুপুর" : h >= 17 && h < 21 ? "বিকাল" : "রাত"; }
+  function updateHudClock() {
+    const el = document.getElementById("hudClock");
+    if (!el) return;
+    const now = new Date();
+    const h12 = now.getHours() % 12 || 12;
+    el.textContent = `${bnDaypart(now.getHours())} ${bnDigits(h12)}:${bnDigits(String(now.getMinutes()).padStart(2, "0"))}:${bnDigits(String(now.getSeconds()).padStart(2, "0"))} • ${bnDigits(now.getDate())} ${BN_MONTHS_JS[now.getMonth()]} ${bnDigits(now.getFullYear())}`;
+  }
+  updateHudClock();
+  setInterval(updateHudClock, 1000);
+
   const ACK_LINES = [
     "Mubarak Sir, শুনেছি — এখনই দেখছি।",
     "জি Sir, কাজ শুরু করে দিলাম।",
@@ -2529,7 +2543,7 @@
     }
     startupBriefCard.hidden = false;
     if (startupBriefTime) startupBriefTime.textContent = brief.generated_at ? `আজ ${brief.generated_at}` : "";
-    if (startupReminderEl) startupReminderEl.textContent = brief.reminder || "";
+    if (startupReminderEl) startupReminderEl.textContent = [brief.visit_line, brief.reminder].filter(Boolean).join(" ");
     if (startupNewsListEl) {
       startupNewsListEl.innerHTML = "";
       items.forEach((item) => {
