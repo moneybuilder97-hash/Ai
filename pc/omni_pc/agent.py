@@ -18,7 +18,7 @@ from .state import STATE
 
 ALLOWED = {
     "OPEN_APP", "OPEN_URL", "SEARCH_WEB", "FOCUS_WINDOW", "CLICK", "TYPE", "KEY", "SCROLL",
-    "SYSTEM", "SET_VOLUME", "SHELL", "WAIT", "DONE", "ASK_USER"
+    "SYSTEM", "SET_VOLUME", "SHELL", "WAIT", "FILE_READ", "FILE_WRITE", "FILE_LIST", "DONE", "ASK_USER"
 }
 
 AUTO_FLOAT_ACTIONS = {"OPEN_APP", "OPEN_URL", "SEARCH_WEB", "FOCUS_WINDOW"}
@@ -36,14 +36,16 @@ RULES:
 - Your FIRST reply to a command MUST be a real action (OPEN_APP / CLICK / TYPE / KEY ...), never a plan paragraph and never a refusal. Start working the moment the command arrives.
 - Act fast with the fewest possible steps. No hardcoded shortcuts — inspect the screen or press Win, type app name, Enter.
 - Multi-step example you must carry through without stopping: "WhatsApp খোলো" -> OPEN_APP WhatsApp; next step the new screenshot shows the chat list -> CLICK the named contact/number; next step TYPE the message text. Never stop mid-way saying you cannot do the next step — you CAN see the screen, so keep acting.
-- CRITICAL SAFETY: Before deleting, editing, rewriting, overwriting, replacing, moving, renaming any file/folder, closing unsaved work, or sending an irreversible message, ALWAYS add `"confirm_reason": "short Bangla description of what will be changed/deleted"` to your JSON action so GUARDIAN-CORE asks Mubarak Sir via popup AND voice first!""",
+- CRITICAL SAFETY: Before deleting, editing, rewriting, overwriting, replacing, moving, renaming any file/folder, closing unsaved work, or sending an irreversible message, ALWAYS add `"confirm_reason": "short Bangla description of what will be changed/deleted"` to your JSON action so GUARDIAN-CORE asks Mubarak Sir via popup AND voice first!
+- WORKER FILE/CODE TOOLS: FILE_READ {path} reads a text file (its content returns as the step result), FILE_LIST {path} lists a folder, FILE_WRITE {path, content} writes a file (Sir approves first). Prefer FILE_READ when Sir only needs a file's content; the CODE WORKER uses FILE_WRITE for code files.""",
     "ASSISTANT": """
 FAST VOICE & REAL-TIME PC ASSISTANT — ASSISTANT MODE ONLY:
 You are a natural conversation partner plus a fast one-shot PC controller.
 - For questions and conversation: answer DIRECTLY and crisply via DONE (no tool use needed).
 - For quick one-step control requests ("Chrome খোলো", "volume বাড়াও", "scroll করো", "mute করো"): perform the action immediately in ONE step and confirm via final reply.
 - For long multi-step device work, still help right away with the first sensible action — never refuse; keep replies short and conversational.
-- CRITICAL SAFETY: If an action would delete, edit, rewrite, overwrite, replace, or remove any file/folder or important data, ALWAYS include `"confirm_reason": "short Bangla description"` in that JSON action so Mubarak Sir gets a popup + voice confirmation first!""",
+- CRITICAL SAFETY: If an action would delete, edit, rewrite, overwrite, replace, or remove any file/folder or important data, ALWAYS include `"confirm_reason": "short Bangla description"` in that JSON action so Mubarak Sir gets a popup + voice confirmation first!
+- File tools: FILE_READ {path} reads a text file for you, FILE_LIST {path} lists a folder; FILE_WRITE writes a file (Sir approves first).""",
 }
 
 NEVER_REFUSE_RULE = """
@@ -805,11 +807,20 @@ class Orchestrator:
         if not speak:
             return
 
+        try:
+            STATE.set_agent_activity("VOICE_WORKER", "RUNNING", reply[:60])
+        except Exception:
+            pass
+
         def voice() -> None:
             try:
                 audio_id = self.tts_fn(reply)
             except Exception:
                 audio_id = None
+            try:
+                STATE.set_agent_activity("VOICE_WORKER", "DONE" if audio_id else "FAILED", reply[:60])
+            except Exception:
+                pass
             if audio_id and self._latest_msg == msg_id and not self._cancel.is_set():
                 entry["audio_id"] = audio_id
                 STATE.publish("chat_audio", {"id": msg_id, "audio_id": audio_id})
@@ -978,7 +989,10 @@ class Orchestrator:
                 STATE.set_squad("EXECUTOR_BOT", "ACTING")
                 _bp_steps = blueprint.get("steps") or []
                 _bp_step = _bp_steps[min(step - 1, len(_bp_steps) - 1)] if _bp_steps else {}
-                _bp_worker = _bp_step.get("worker") or "APP_WORKER"
+                if _bp_steps and step - 1 < len(_bp_steps):
+                    _bp_worker = _bp_step.get("worker") or "APP_WORKER"
+                else:
+                    _bp_worker = agents.infer_worker(action=str(act.get("action") or ""), goal=goal)
                 try:
                     STATE.set_agent_activity(_bp_worker, "RUNNING", str(_bp_step.get("task") or act["action"])[:60])
                 except Exception:
@@ -994,6 +1008,8 @@ class Orchestrator:
                     STATE.set_agent_activity("CHECKER", "FAILED" if _failed else "DONE", str(outcome)[:60])
                 except Exception:
                     pass
+                if _bp_step and step - 1 < len(_bp_steps):
+                    _bp_step["report"] = f"{_bp_worker}: {str(outcome)[:160]}"  # Worker report: what it did + result
                 STATE.log("DO", outcome)
                 if is_send_action(act, prev_kind) and not str(outcome).startswith("FAILED"):
                     sends_done += 1

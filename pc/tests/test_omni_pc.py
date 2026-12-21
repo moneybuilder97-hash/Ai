@@ -383,6 +383,71 @@ class TestPlannerDivider(Base):
             PLAN_SCRIPT.clear()
 
 
+class TestWorkers(Base):
+    """Phase 3: Worker Agents — File/Code tools, worker reports, Voice Worker."""
+
+    def test_file_helpers_roundtrip(self):
+        ctl = PCController()
+        with tempfile.TemporaryDirectory() as td:
+            target = os.path.join(td, "sub", "note.txt")
+            out = ctl.write_file(target, "hello file worker")
+            self.assertIn("Wrote", out)
+            back = ctl.read_file(target)
+            self.assertIn("hello file worker", back)
+            listing = ctl.list_dir(os.path.dirname(target))
+            self.assertIn("note.txt", listing)
+            self.assertTrue(ctl.read_file(os.path.join(td, "missing.txt")).startswith("FAILED"))
+
+    def test_file_write_guardian_and_worker_mapping(self):
+        self.assertIsNotNone(is_dangerous({"action": "FILE_WRITE", "path": "x.txt"}))
+        self.assertIsNone(is_dangerous({"action": "FILE_READ", "path": "x.txt"}))
+        self.assertIsNone(is_dangerous({"action": "FILE_LIST", "path": "."}))
+        self.assertEqual(agents.infer_worker("কোড ফাইল লিখো", "FILE_WRITE"), "CODE_WORKER")
+        self.assertEqual(agents.infer_worker("নোট লিখো", "FILE_WRITE"), "FILE_WORKER")
+        self.assertIn("FILE_READ", agent.ALLOWED)
+
+    def test_file_read_integration_with_worker_report(self):
+        with tempfile.TemporaryDirectory() as td:
+            target = os.path.join(td, "secret.txt")
+            with open(target, "w", encoding="utf-8") as f:
+                f.write("secret-notes-123")
+            SCRIPT[:] = [{"action": "FILE_READ", "path": target}, {"action": "DONE", "reply": "পড়ে নিয়েছি Sir"}]
+            self.call("/api/command", {"text": "file ta poro", "mode": "AGENT"})
+            self.wait_idle()
+            self.assertIn("পড়ে নিয়েছি", [c["text"] for c in STATE.chat][-1])
+            self.assertTrue(any("secret-notes-123" in (s.get("report") or "") for s in STATE.blueprint["steps"]),
+                            STATE.blueprint["steps"])
+
+    def test_file_write_with_approval(self):
+        with tempfile.TemporaryDirectory() as td:
+            target = os.path.join(td, "made.txt")
+            SCRIPT[:] = [{"action": "FILE_WRITE", "path": target, "content": "written-by-omni"}, {"action": "DONE", "reply": "লিখে দিয়েছি"}]
+            self.call("/api/command", {"text": "file likho", "mode": "AGENT"})
+            end = time.time() + 5
+            while time.time() < end and not STATE.approvals:
+                time.sleep(0.05)
+            self.assertTrue(STATE.approvals, "FILE_WRITE must ask Guardian approval")
+            aid = list(STATE.approvals)[0]
+            self.call("/api/approve", {"id": aid, "ok": True})
+            self.wait_idle()
+            with open(target, encoding="utf-8") as f:
+                self.assertEqual(f.read(), "written-by-omni")
+            self.assertTrue(any("Wrote" in (s.get("report") or "") for s in STATE.blueprint["steps"]))
+
+    def test_voice_worker_activity_on_reply(self):
+        orch = Orchestrator(self.ctx.controller)
+        orch.tts_fn = lambda text: "aid-voice-1"
+        orch._finish("hello mubarak sir")
+        end = time.time() + 3
+        status = ""
+        while time.time() < end:
+            status = (STATE.agent_activity.get("VOICE_WORKER") or {}).get("status", "")
+            if status == "DONE":
+                break
+            time.sleep(0.05)
+        self.assertEqual(status, "DONE")
+
+
 class TestPromptsAndSpeed(Base):
     def test_never_refuse_rule_in_both_modes(self):
         for mode, only_marker, other_marker in (

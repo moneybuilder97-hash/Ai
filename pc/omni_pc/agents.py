@@ -74,6 +74,9 @@ ACTION_WORKER: dict[str, str] = {
     "SET_VOLUME": "APP_WORKER",
     "WAIT": "APP_WORKER",
     "SHELL": "FILE_WORKER",   # refined by keywords below (code -> CODE_WORKER)
+    "FILE_READ": "FILE_WORKER",
+    "FILE_LIST": "FILE_WORKER",
+    "FILE_WRITE": "FILE_WORKER",  # code wording -> CODE_WORKER (see infer_worker)
     "DONE": "VOICE_WORKER",
     "ASK_USER": "VOICE_WORKER",
 }
@@ -111,7 +114,7 @@ def infer_worker(task: str = "", action: str = "", goal: str = "") -> str:
     task_low = (task or "").lower()
     goal_low = (goal or "").lower()
     act = (action or "").upper().strip()
-    if act == "SHELL":
+    if act in ("SHELL", "FILE_WRITE"):
         if any(w in task_low for w in _CODE_WORDS):
             return "CODE_WORKER"
         if any(w in goal_low for w in _CODE_WORDS) and not any(w in task_low for w in _FILE_WORDS):

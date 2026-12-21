@@ -669,6 +669,42 @@ class PCController:
         from urllib.parse import quote_plus
         return self.open_url("https://www.google.com/search?q=" + quote_plus(query))
 
+    # --- File Worker tools (Phase 3): direct text file operations ---------
+    def read_file(self, path: str, max_chars: int = 4000) -> str:
+        try:
+            p = os.path.expanduser(str(path or "").strip())
+            if not p or not os.path.isfile(p):
+                return f"FAILED: file not found: {path}"
+            with open(p, "r", encoding="utf-8", errors="ignore") as f:
+                data = f.read(max_chars + 1)
+            note = " ...(truncated)" if len(data) > max_chars else ""
+            return f"File {p}:\n{data[:max_chars]}{note}"
+        except Exception as e:
+            return f"FAILED: read {path}: {e}"
+
+    def write_file(self, path: str, content: str) -> str:
+        try:
+            p = os.path.expanduser(str(path or "").strip())
+            if not p:
+                return "FAILED: empty path"
+            parent = os.path.dirname(os.path.abspath(p))
+            os.makedirs(parent, exist_ok=True)
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(content or "")
+            return f"Wrote {p} ({len(content or '')} chars)"
+        except Exception as e:
+            return f"FAILED: write {path}: {e}"
+
+    def list_dir(self, path: str) -> str:
+        try:
+            p = os.path.expanduser(str(path or ".").strip()) or "."
+            if not os.path.isdir(p):
+                return f"FAILED: folder not found: {path}"
+            names = sorted(os.listdir(p))[:60]
+            return f"Folder {p}: " + (", ".join(names) if names else "(empty)")
+        except Exception as e:
+            return f"FAILED: list {path}: {e}"
+
     def shell(self, command: str) -> str:
         if isinstance(self.be, DryRunBackend):
             return self.be._r(f"shell {command}")
@@ -747,6 +783,12 @@ class PCController:
         if kind == "WAIT":
             time.sleep(max(0.15, min(6.0, float(act.get("seconds", 0.6)))))
             return "Waited."
+        if kind == "FILE_READ":
+            return self.read_file(str(act.get("path") or ""))
+        if kind == "FILE_WRITE":
+            return self.write_file(str(act.get("path") or ""), str(act.get("content") or ""))
+        if kind == "FILE_LIST":
+            return self.list_dir(str(act.get("path") or "."))
         raise ValueError(f"Unknown action '{kind}'")
 
 
@@ -757,6 +799,9 @@ def is_dangerous(act: dict, active_window: str = "") -> str | None:
         return confirm_reason
 
     kind = str(act.get("action", "")).upper()
+
+    if kind == "FILE_WRITE":
+        return f"ফাইল লেখা/তৈরি হবে: {str(act.get('path') or '(path নেই)')[:80]}"
 
     if kind == "SHELL":
         cmd = str(act.get("command", "")).lower().strip()

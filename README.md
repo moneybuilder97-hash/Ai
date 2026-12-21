@@ -39,6 +39,7 @@ Extract করে যেকোনো একটা চালালেই হব�
 - **Agent Mode blueprint (নকশা):** কাজ পেলেই প্রথমে মূল এজেন্ট (NEXUS-PLANNER) নকশা বানিয়ে ধাপগুলো সহকারী এজেন্টদের মধ্যে ভাগ করে দেয় — SPECTRA-VISION স্ক্রিন দেখে জায়গা চিনবে, EXECUTOR-BOT কাজ করবে, GUARDIAN-CORE নিরাপত্তা দেখবে। HUD-এর 4-AGENT SQUAD কার্ডের নিচে নকশার ধাপগুলো live আপডেট হয়; কার্ডে tap করলে বড় blueprint view খোলে। সব শেষ হলে জমা দেওয়ার উত্তর বলবে।
 
 - **Multi-Agent System — Phase 2 (Planner + Task Divider):** Agent Mode-এ এখন Planner Agent ছোট text call দিয়ে আসল plan বানায় (fail হলে আগের template fallback — প্রথম action দেরি হয় না), Task Divider কাজ ছোট ছোট ধাপে ভাগ করে Browser/File/Code/App/Voice Worker ঠিক করে, আর প্রতিটা ধাপের অবস্থা Pending/Running/Done/Failed লাইভ দেখা যায় (ভুল হলে লাল)। Assistant Mode-এ planner call হয় না — আগের মতোই দ্রুত।
+- **Multi-Agent System — Phase 3 (Worker Agents):** File Worker এখন সরাসরি `FILE_READ` (file পড়া — content সাথে সাথে result-এ আসে), `FILE_LIST` (folder তালিকা) আর `FILE_WRITE` (file লেখা — Guardian approval ছাড়া হয় না) ব্যবহার করে; কোডের কাজ হলে একই লেখা Code Worker-এর নামে যায়। প্রতিটা Worker শেষে report দেয় (কী করলো + result) — নকশার ধাপে লাইভ দেখা যায়; Omni কথা বললে Voice Worker-এর activity-ও দেখা যায়।
 - **জিজ্ঞাসা করা:** মাঝপথে সত্যিকারের দরকার হলে (কোন contact/file ঠিক বুঝতে না পারলে) OMNI নিজে ভয়েসে একটা ছোট প্রশ্ন করে থামবে — আপনি বললেই/লিখলেই উত্তর পেয়ে আবার এগিয়ে যাবে। বিপজ্জনক কাজের Guardian অনুমতিতেও মুখে "হ্যাঁ/না" বললেই উত্তর হবে।
 
 ### 🌐 Outside Link — ফোন থেকে কথা বলা ও PC control (সহজ Quick Tunnel)
