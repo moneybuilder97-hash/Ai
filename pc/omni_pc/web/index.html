@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#040A0C">
 <title>OMNI PC — Autonomous Desktop Agent</title>
-<link rel="stylesheet" href="/style.css?v=20261221_17">
+<link rel="stylesheet" href="/style.css?v=20261221_18">
 </head>
 <body>
 <div id="phone">
@@ -177,6 +177,13 @@
             <span>FLOAT HUD</span>
           </button>
         </div>
+        <!-- Blueprint side panel (নকশা): inline in this same interface on the right side — no floating window -->
+        <aside id="blueprintPanel" aria-label="নকশা (Blueprint)">
+          <div class="bp2-scroll" id="bp2Scroll">
+            <div id="blueprintList" class="bp2-list"></div>
+            <div id="blueprintQueue" class="meta-line" hidden></div>
+          </div>
+        </aside>
       </div>
 
       <!-- Bottom Twin Intelligence Cards -->
@@ -286,22 +293,6 @@
         <div class="arch-bubble" id="archBubble" hidden></div>
       </div>
       <div class="arch-hint" id="archHint">Agent Mode-এ কাজ চললে কোন Agent কোথায় যাচ্ছে, কাকে কাজ দিচ্ছে, Meeting-এ কে কী বলছে — এখানে লাইভ দেখা যাবে। Node-এ tap করলে তার কাজের কথা bubble-এ দেখাবে।</div>
-    </div>
-  </div>
-
-  <div class="overlay" id="blueprintOverlay" hidden>
-    <div class="modal wide-modal">
-      <div class="modal-head">
-        <h3>AGENT BLUEPRINT • নকশা ও কাজ ভাগ</h3>
-        <button class="btn ghost small-btn" id="blueprintCloseBtn" type="button">✕ CLOSE</button>
-      </div>
-      <p style="margin-bottom: 10px;">Planner Agent প্রথমে নকশা বানিয়ে Task Divider কাজগুলো Worker Agent-দের মধ্যে ভাগ করে দেয় — তারপর এক এক করে সবাই কাজ শেষ করে জমা দেয়। মাঝপথে কিছু জিজ্ঞাসা থাকলে OMNI আপনাকে জিজ্ঞাসা করবে।</p>
-      <div id="blueprintGoal" class="bp-goal">কোনো কাজ চলছে না।</div>
-      <div id="blueprintList" class="bp-list"></div>
-      <div id="blueprintQueue" class="meta-line" hidden></div>
-      <div class="row" style="margin-top: 14px;">
-        <button class="btn" id="blueprintCloseBtn2" type="button">CLOSE</button>
-      </div>
     </div>
   </div>
 
@@ -480,6 +471,6 @@
 </div>
 
 <script>window.__OMNI_TOKEN__ = "__OMNI_TOKEN__";</script>
-<script src="/app.js?v=20261221_17"></script>
+<script src="/app.js?v=20261221_18"></script>
 </body>
 </html>

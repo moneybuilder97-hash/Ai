@@ -72,9 +72,9 @@
   const floatLive = document.getElementById("floatLive");
   const blueprintMini = document.getElementById("blueprintMini");
   const queueLine = document.getElementById("queueLine");
-  const blueprintOverlay = document.getElementById("blueprintOverlay");
+  const blueprintPanel = document.getElementById("blueprintPanel");
+  const bp2Scroll = document.getElementById("bp2Scroll");
   const blueprintList = document.getElementById("blueprintList");
-  const blueprintGoal = document.getElementById("blueprintGoal");
   const blueprintQueue = document.getElementById("blueprintQueue");
   const screenShareActivity = document.getElementById("screenShareActivity");
   let lastLiveText = "";
@@ -2019,9 +2019,27 @@
 
   const BP_AGENT_SHORT = { NEXUS_PLANNER: "MAIN", SPECTRA_VISION: "VISION", EXECUTOR_BOT: "EXECUTOR", GUARDIAN_CORE: "GUARDIAN" };
   const BP_STATUS_LABEL = { pending: "Pending", active: "Running", running: "Running", done: "Done", failed: "Failed" };
+  const BP2_ICONS = [
+    [/BROWSER/, "🌐"], [/FILE/, "📁"], [/CODE/, "💻"], [/VOICE/, "🎙️"], [/APP/, "🖱️"],
+  ];
+  function bp2Icon(text) {
+    const s = String(text || "").toUpperCase();
+    for (const [re, ic] of BP2_ICONS) if (re.test(s)) return ic;
+    return "🤖";
+  }
+  function bp2Pill(status) {
+    // Example-style pills: DONE green / RUNNING blue / PENDING amber / FAILED red.
+    const st = String(status || "").toLowerCase();
+    if (st === "done" || st === "ready") return ["done", "Done"];
+    if (st === "active" || st === "running") return ["active", "Running"];
+    if (st === "failed") return ["failed", "Failed"];
+    return ["pending", "Pending"];
+  }
   function drawBpDiagram(wrap, svg, items) {
-    // items: [{el, status}] in flow order (goal card first). Curved wires
-    // join card edge to card edge, bending like the circuit-hub traces.
+    // items: [{el, role, status}] — input / orch / sub… / final. Curved wires
+    // with glowing endpoint dots like Sir's reference picture: input →
+    // orchestrator, orchestrator fans out to every sub-agent card, and the
+    // sub-agent cards merge down into the final output card.
     if (!wrap || !svg) return;
     if (!items || items.length < 2) { svg.innerHTML = ""; return; }
     const W = wrap.offsetWidth, H = wrap.offsetHeight;
@@ -2031,47 +2049,77 @@
     svg.setAttribute("height", String(H));
     const NS = "http://www.w3.org/2000/svg";
     svg.innerHTML = "";
-    for (let i = 0; i < items.length - 1; i++) {
-      const a = items[i].el, b = items[i + 1].el;
-      const acx = a.offsetLeft + a.offsetWidth / 2, acy = a.offsetTop + a.offsetHeight / 2;
-      const bcx = b.offsetLeft + b.offsetWidth / 2, bcy = b.offsetTop + b.offsetHeight / 2;
-      let x1, y1, x2, y2, c1x, c1y, c2x, c2y;
-      if (Math.abs(bcx - acx) > Math.abs(bcy - acy)) {
-        const dir = bcx > acx ? 1 : -1;
-        x1 = acx + dir * a.offsetWidth / 2; y1 = acy;
-        x2 = bcx - dir * b.offsetWidth / 2; y2 = bcy;
-        c1x = x1 + dir * 34; c1y = y1; c2x = x2 - dir * 34; c2y = y2;
-      } else {
-        const dir = bcy > acy ? 1 : -1;
-        x1 = acx; y1 = acy + dir * a.offsetHeight / 2;
-        x2 = bcx; y2 = bcy - dir * b.offsetHeight / 2;
-        c1x = x1; c1y = y1 + dir * 26; c2x = x2; c2y = y2 - dir * 26;
-      }
-      const nextSt = items[i + 1].status || "";
-      const cls = nextSt === "failed" ? "bp-wire alert"
-        : nextSt === "active" || nextSt === "running" ? "bp-wire active"
-        : items[i].status === "done" ? "bp-wire traveled" : "bp-wire";
+    const dot = (el, fx, fy) => [el.offsetLeft + el.offsetWidth * fx, el.offsetTop + el.offsetHeight * fy];
+    const wire = (p1, p2, cls) => {
+      const dy = Math.max(18, Math.abs(p2[1] - p1[1]) * 0.45);
       const path = document.createElementNS(NS, "path");
-      path.setAttribute("class", cls);
-      path.setAttribute("d", `M ${x1} ${y1} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${x2} ${y2}`);
+      path.setAttribute("class", "bp2-wire " + cls);
+      path.setAttribute("d", `M ${p1[0]} ${p1[1]} C ${p1[0]} ${p1[1] + dy}, ${p2[0]} ${p2[1] - dy}, ${p2[0]} ${p2[1]}`);
       svg.appendChild(path);
-      [[x1, y1], [x2, y2]].forEach(([cx, cy]) => {
+      [p1, p2].forEach(([cx, cy]) => {
         const c = document.createElementNS(NS, "circle");
-        c.setAttribute("cx", String(cx)); c.setAttribute("cy", String(cy)); c.setAttribute("r", "3.2");
-        c.setAttribute("class", "bp-wire-dot");
+        c.setAttribute("cx", String(cx)); c.setAttribute("cy", String(cy)); c.setAttribute("r", "3.6");
+        c.setAttribute("class", "bp2-wire-dot " + cls);
         svg.appendChild(c);
       });
-    }
+    };
+    const clsFor = (toStatus, toRole, fromDone) => {
+      if (toStatus === "failed") return "alert";
+      if (toRole === "orch") return "orchwire";
+      if (toStatus === "active" || toStatus === "running") return "active";
+      if (toStatus === "done") return "traveled";
+      return fromDone ? "traveled" : "";
+    };
+    const input = items.find((i) => i.role === "input");
+    const orch = items.find((i) => i.role === "orch");
+    const subs = items.filter((i) => i.role === "sub");
+    const fin = items.find((i) => i.role === "final");
+    if (input && orch) wire(dot(input.el, 0.78, 1), dot(orch.el, 0.78, 0), clsFor(orch.status, "orch", true));
+    if (orch) subs.forEach((s) => wire(dot(orch.el, 0.3, 1), dot(s.el, 0.24, 0), clsFor(s.status, "sub", orch.status === "done")));
+    if (fin) subs.forEach((s) => wire(dot(s.el, 0.78, 1), dot(fin.el, 0.3, 0), clsFor(fin.status, "final", s.status === "done")));
+    if (!subs.length && orch && fin) wire(dot(orch.el, 0.5, 1), dot(fin.el, 0.5, 0), clsFor(fin.status, "final", orch.status === "done"));
   }
+
+  function bp2Card(cls, icon, eyebrow, pillCls, pillTxt, title, bullets) {
+    const card = document.createElement("div");
+    card.className = "bp2-card " + cls;
+    const head = document.createElement("div"); head.className = "bp2-head";
+    const ic = document.createElement("span"); ic.className = "bp2-icon"; ic.textContent = icon;
+    const eb = document.createElement("span"); eb.className = "bp2-eyebrow"; eb.textContent = eyebrow;
+    const pill = document.createElement("span"); pill.className = "bp2-pill " + pillCls; pill.textContent = pillTxt;
+    head.append(ic, eb, pill);
+    card.appendChild(head);
+    if (title) {
+      const t = document.createElement("div"); t.className = "bp2-title"; t.textContent = title;
+      card.appendChild(t);
+    }
+    const list = (bullets || []).filter((b) => String(b || "").trim());
+    if (list.length) {
+      const ul = document.createElement("ul"); ul.className = "bp2-bullets";
+      list.forEach((b) => { const li = document.createElement("li"); li.textContent = b; ul.appendChild(li); });
+      card.appendChild(ul);
+    }
+    return card;
+  }
+
+  function flashBlueprintPanel() {
+    if (!blueprintPanel) return;
+    if (bp2Scroll) bp2Scroll.scrollTop = 0;
+    blueprintPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    blueprintPanel.classList.remove("bp2-flash");
+    void blueprintPanel.offsetWidth;
+    blueprintPanel.classList.add("bp2-flash");
+  }
+  if (blueprintMini) blueprintMini.addEventListener("click", () => { JarvisSfx.playClickBlip(); flashBlueprintPanel(); });
 
   if (!window.__bpResizeWired) {
     window.__bpResizeWired = true;
     window.addEventListener("resize", () => {
-      const wrap = blueprintList && blueprintList.querySelector(".bp-diagram-wrap");
-      const svg = wrap && wrap.querySelector(".bp-wires");
+      const wrap = blueprintList && blueprintList.querySelector(".bp2-wrap");
+      const svg = wrap && wrap.querySelector(".bp2-wires");
       if (!wrap || !svg) return;
-      const items = Array.from(wrap.querySelectorAll(".bp-diagram-card")).map((c) => ({
-        el: c,
+      const items = Array.from(wrap.querySelectorAll(".bp2-card[data-bp2-role]")).map((c) => ({
+        el: c, role: c.dataset.bp2Role,
         status: c.classList.contains("failed") ? "failed" : c.classList.contains("active") ? "active" : c.classList.contains("done") ? "done" : ""
       }));
       drawBpDiagram(wrap, svg, items);
@@ -2089,50 +2137,81 @@
         blueprintMini.appendChild(row);
       });
     }
-    if (blueprintGoal) blueprintGoal.hidden = true;  // the goal lives inside the first diagram card
     if (blueprintList) {
       blueprintList.innerHTML = "";
       if (!steps.length) {
-        const empty = document.createElement("div"); empty.className = "bp-diagram-card bp-goal-card";
-        empty.innerHTML = `<div class="bp-card-head"><span class="bp-agent">PLANNER</span></div><div class="bp-task">নকশা এখনো তৈরি হয়নি — Agent Mode-এ কাজ দিলেই এখানে কার্ডে কার্ডে নকশা দেখা যাবে।</div>`;
-        blueprintList.appendChild(empty);
+        blueprintList.appendChild(bp2Card("", "🧭", "BLUEPRINT", "pending", "Pending", "নকশা এখনো তৈরি হয়নি",
+          ["Agent Mode-এ কাজ দিলেই এখানে ধাপে ধাপে নকশা দেখা যাবে।"]));
       } else {
-        // নকশা as a circuit diagram: rectangular cards (like the MEMORY/CHAT
-        // panel cards) at their own places, curved wires joining card to
-        // card — green travelled, amber pulse running, red failed.
-        const wrap = document.createElement("div");
-        wrap.className = "bp-diagram-wrap";
+        // Sir's example diagram — inline in the side panel, no floating
+        // window: USER TASK INPUT → MAIN ORCHESTRATOR → SUB-AGENT cards →
+        // FINAL OUTPUT, joined by curved glowing wires. All text inside cards.
+        const wrap = document.createElement("div"); wrap.className = "bp2-wrap";
         const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-        svg.classList.add("bp-wires");
+        svg.classList.add("bp2-wires");
         svg.setAttribute("aria-hidden", "true");
         wrap.appendChild(svg);
         const items = [];
-        if (bp && bp.goal) {
-          const goalCard = document.createElement("div");
-          goalCard.className = "bp-diagram-card bp-goal-card done";
-          goalCard.innerHTML = `<div class="bp-card-head"><span class="bp-num">🎯</span><span class="bp-agent">PLANNER • লক্ষ্য</span><span class="bp-st">${escapeHtml(BP_STATUS_LABEL[bp.status] || bp.status || "working")}</span></div><div class="bp-task">${escapeHtml(bp.goal)}</div>`;
-          wrap.appendChild(goalCard);
-          items.push({ el: goalCard, status: "done" });
-        }
-        steps.forEach((s, i) => {
-          const row = Math.floor(i / 2), colInRow = i % 2;
-          const col = row % 2 === 0 ? colInRow : 1 - colInRow;  // serpentine flow
-          const card = document.createElement("div");
-          card.className = "bp-diagram-card " + (s.status || "");
-          card.style.gridRowStart = String(row + 2);
-          card.style.gridColumnStart = String(col + 1);
-          const report = s.report ? `<div class="bp-report">${escapeHtml(s.report)}</div>` : "";
-          card.innerHTML = `<div class="bp-card-head"><span class="bp-num">${i + 1}</span><span class="bp-agent">${escapeHtml(s.worker_label || s.agent || "")}</span><span class="bp-st">${escapeHtml(BP_STATUS_LABEL[s.status] || s.status || "")}</span></div><div class="bp-task">${escapeHtml(s.task || "")}</div>${report}`;
+        const add = (card, role, status) => {
+          card.dataset.bp2Role = role;
           wrap.appendChild(card);
-          items.push({ el: card, status: s.status || "" });
+          items.push({ el: card, role, status: status || "" });
+        };
+        // 1) User task input
+        {
+          const [pc, pt] = bp2Pill("done");
+          const bullets = [];
+          if (bp.mode) bullets.push("Mode: " + bp.mode);
+          bullets.push(steps.length + " ধাপের কাজ");
+          add(bp2Card("bp2-input done", "👤", "USER TASK INPUT", pc, pt, bp.goal || "", bullets), "input", "done");
+        }
+        // 2) Main orchestrator
+        const allDone = steps.every((s) => s.status === "done");
+        const anyFailed = steps.some((s) => s.status === "failed");
+        {
+          const working = !allDone && !bp.plan_only;
+          const workers = [...new Set(steps.map((s) => s.worker_label || s.agent || "").filter(Boolean))];
+          const bullets = [
+            steps.length + " ধাপে বিভক্ত (Task Divider)",
+            workers.length ? "ওয়ার্কার: " + workers.slice(0, 3).join(" • ") : "",
+            bp.plan_only ? "শুধু নকশা — কাজ শুরু হয়নি" : "ধাপে ধাপে Worker-দের কাজ বণ্টন",
+          ];
+          add(bp2Card("bp2-orch" + (working ? " active" : " done"), "🧭", "MAIN ORCHESTRATOR",
+            working ? "orch" : "done", working ? "Orchestrating" : "Done",
+            "OMNI Orchestrator", bullets), "orch", working ? "active" : "done");
+        }
+        // 3) Sub-agent cards (one per plan step)
+        steps.forEach((s) => {
+          const [pc, pt] = bp2Pill(s.status);
+          const bullets = [];
+          if (s.report) bullets.push(s.report);
+          else if (s.status === "active") bullets.push("কাজ চলছে…");
+          else if (s.status === "failed") bullets.push("থেমে গেছে — Sir-কে জানানো হয়েছে");
+          add(bp2Card(s.status || "", bp2Icon((s.worker || "") + " " + (s.worker_label || "") + " " + (s.agent || "")),
+            (s.worker_label || s.agent || "SUB-AGENT").toUpperCase(), pc, pt, s.task || "", bullets), "sub", s.status || "");
         });
+        // 4) Final output
+        {
+          const st = bp.status || "";
+          const ready = bp.plan_only || st === "done" || allDone;
+          const cls = ready ? "done" : anyFailed ? "failed" : "active";
+          const [pc, pt] = ready ? ["done", "Ready"] : anyFailed ? ["failed", "Failed"] : ["active", "Running"];
+          const doneCount = steps.filter((s) => s.status === "done").length;
+          const lastReport = [...steps].reverse().map((s) => s.report).find(Boolean) || "";
+          const bullets = [doneCount + "/" + steps.length + " ধাপ সম্পন্ন"];
+          if (lastReport && !ready) bullets.push(lastReport);
+          if (bp.plan_only) bullets.push(steps.length + " ধাপের নকশা তৈরি");
+          else if (ready) bullets.push("সব কাজ শেষ — ফলাফল উপরে চ্যাটে দেখুন");
+          add(bp2Card("bp2-final " + cls, "📦", "FINAL OUTPUT", pc, pt, bp.plan_only ? "Blueprint Ready" : "Final Result", bullets), "final", cls);
+        }
         blueprintList.appendChild(wrap);
         requestAnimationFrame(() => drawBpDiagram(wrap, svg, items));
+        const goalKey = String(bp.goal || "");
+        if (goalKey && renderBlueprint._lastGoal !== goalKey) {
+          renderBlueprint._lastGoal = goalKey;
+          if (bp2Scroll) bp2Scroll.scrollTop = 0;
+        }
       }
-    }
-    if (bp && bp.plan_only && blueprintOverlay && bp.goal && bp.goal !== window.__bpAutoOpenedFor) {
-      window.__bpAutoOpenedFor = bp.goal;
-      blueprintOverlay.hidden = false;  // Sir asked for the plan — show him the diagram
     }
     renderQueue(queue);
   }
@@ -2416,7 +2495,7 @@
     clearMeeting();
   });
   const archListBtn = document.getElementById("archListBtn");
-  if (archListBtn) archListBtn.addEventListener("click", () => { if (blueprintOverlay) blueprintOverlay.hidden = false; });
+  if (archListBtn) archListBtn.addEventListener("click", () => { flashBlueprintPanel(); });
 
   // ---- Cinema + SFX settings (Phase 5) ----
   function cinemaOn() {
@@ -2641,10 +2720,6 @@
   }
 
   if (cardSquad) cardSquad.addEventListener("click", () => { JarvisSfx.playClickBlip(); openArch(); });
-  const blueprintCloseBtn = document.getElementById("blueprintCloseBtn");
-  const blueprintCloseBtn2 = document.getElementById("blueprintCloseBtn2");
-  if (blueprintCloseBtn) blueprintCloseBtn.addEventListener("click", () => { JarvisSfx.playClickBlip(); blueprintOverlay.hidden = true; });
-  if (blueprintCloseBtn2) blueprintCloseBtn2.addEventListener("click", () => { JarvisSfx.playClickBlip(); blueprintOverlay.hidden = true; });
 
   function playSfxForLog(entry) {
     if (!entry || isVoiceMuted) return;

@@ -965,10 +965,10 @@ class TestPhase8FollowUp(Base):
         html = self._read("index.html")
         self.assertRegex(html, r"/app\.js\?v=\d+_\d+")
         js = self._read("app.js")
-        for marker in ("currentPersonaGender", "drawBpDiagram", "bp-diagram-card", "bp-diagram-wrap", "title_bn"):
+        for marker in ("currentPersonaGender", "drawBpDiagram", "bp2-card", "bp2-wrap", "title_bn"):
             self.assertIn(marker, js)
         css = self._read("style.css")
-        for marker in (".bp-diagram-card", ".bp-wire", ".bp-diagram-wrap", "bpDash"):
+        for marker in (".bp2-card", ".bp2-wire", ".bp2-wrap", "bp2Dash"):
             self.assertIn(marker, css)
 
 
@@ -1088,14 +1088,21 @@ class TestSpeechSpeedBlueprint(Base):
     def test_diagram_and_fast_playback_static(self):
         js = self._read("app.js")
         for marker in ("playSpeechBytes", "playbackRate = 1.25", "preservesPitch",
-                       "drawBpDiagram", "bp-diagram-card", "bp-goal-card",
-                       "blueprintGoal.hidden = true", "__bpAutoOpenedFor"):
+                       "drawBpDiagram", "bp2-input", "bp2-orch", "bp2-final", "bp2-wrap",
+                       "flashBlueprintPanel", "USER TASK INPUT", "FINAL OUTPUT"):
             self.assertIn(marker, js)
+        self.assertNotIn("__bpAutoOpenedFor", js)  # no floating window auto-open any more
+        self.assertNotIn("blueprintOverlay", js)
         css = self._read("style.css")
-        for marker in (".bp-diagram-wrap", ".bp-diagram-card", ".bp-goal-card"):
+        for marker in ("#blueprintPanel", ".bp2-card", ".bp2-wrap", ".bp2-pill"):
             self.assertIn(marker, css)
         html = self._read("index.html")
         self.assertRegex(html, r"/app\.js\?v=\d+_\d+")
+        # Sir's rule: the diagram lives inline in a side panel of the same
+        # interface — no separate floating blueprint window any more.
+        self.assertIn('id="blueprintPanel"', html)
+        self.assertIn('id="bp2Scroll"', html)
+        self.assertNotIn('id="blueprintOverlay"', html)
 
 
 class TestStartupFastBangla(Base):
