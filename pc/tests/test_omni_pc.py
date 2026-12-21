@@ -463,22 +463,35 @@ class TestPromptsAndSpeed(Base):
 
     def test_stop_ai_is_synchronous_and_exception_proof(self):
         # Sir's rule: START AI -> STOP AI click turns EVERYTHING off instantly,
-        # every time. The stop branch must therefore run before any await and
-        # must abort the mic + update the button before any SFX can throw.
+        # every time. Stop must run before any await, before the fallback
+        # branch, with an anti-bounce guard so a second click can't flip it
+        # back ON, and a pointerdown fast-stop so it dies on finger-down.
         import pathlib
-        app_js = (pathlib.Path(__file__).resolve().parent.parent
-                  / "omni_pc" / "web" / "app.js").read_text(encoding="utf-8")
+        web = pathlib.Path(__file__).resolve().parent.parent / "omni_pc" / "web"
+        app_js = (web / "app.js").read_text(encoding="utf-8")
+        stop_fn = app_js[app_js.index("function stopContinuousVoiceNow()"):]
+        stop_fn = stop_fn[:stop_fn.index("\n  async function toggleContinuousVoice")]
+        self.assertNotIn("await ", stop_fn)                         # nothing awaited before stop
+        self.assertIn("continuousMicMode = false", stop_fn)         # state off first
+        self.assertLess(stop_fn.index("recognition.abort()"),       # mic killed...
+                        stop_fn.index("playMicSleep"))              # ...sound only at the end
+        self.assertIn('startAiLabel.textContent = "START AI"', stop_fn)  # label set directly
+        self.assertIn("/api/stop", stop_fn)                         # server task stopped too
         toggle = app_js[app_js.index("async function toggleContinuousVoice()"):]
         toggle = toggle[:toggle.index("if (mic) mic.addEventListener")]
-        stop_branch = toggle[toggle.index("if (continuousMicMode) {"):]
-        stop_branch = stop_branch[:stop_branch.index("\n    // START path")]
-        self.assertNotIn("await", stop_branch)                      # nothing awaited before stop
-        self.assertIn("continuousMicMode = false", stop_branch)     # state off first
-        self.assertLess(stop_branch.index("recognition.abort()"),   # mic killed...
-                        stop_branch.index("updateMicUi()"))         # ...then button flips...
-        self.assertLess(stop_branch.index("updateMicUi()"),
-                        stop_branch.index("playMicSleep"))          # ...SFX only afterwards
+        self.assertLess(toggle.index("if (continuousMicMode)"),     # STOP checked...
+                        toggle.index("if (!recognition)"))          # ...before fallback branch
+        self.assertIn("Date.now() < stopGuardUntil", toggle)        # anti-bounce guard
+        self.assertIn('addEventListener("pointerdown"', app_js)     # finger-down fast stop
         self.assertIn('if (!continuousMicMode) return', app_js)     # late recognition results discarded
+        # Fresh-asset version: a bumped ?v= forces browsers to fetch the new JS
+        # instead of running code cached in an already-open tab.
+        html = (web / "index.html").read_text(encoding="utf-8")
+        self.assertIn("/app.js?v=20261221_7", html)
+
+    def test_app_js_never_cached_even_with_version_query(self):
+        with urllib.request.urlopen(self.base + "/app.js?v=cachetest123") as resp:
+            self.assertIn("no-store", resp.headers.get("Cache-Control", ""))
 
     def test_agent_bad_key_asks_for_new_key(self):
         original = config.api_key()

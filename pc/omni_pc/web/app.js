@@ -1775,29 +1775,40 @@
     showToast("🎙️ রেকর্ড হচ্ছে — কথা শেষ হলে mic-এ আবার ট্যাপ করুন।");
   }
 
+  // After STOP, ignore a START toggle for ~1s: a frustrated double-click (or the
+  // click echoing right after the pointerdown fast-stop) must never flip the mic
+  // straight back ON — Sir pressed STOP, it stays stopped.
+  let stopGuardUntil = 0;
+
+  function stopContinuousVoiceNow() {
+    // Fully synchronous, zero awaits: state off, mic aborted, button flipped —
+    // before any sound or network call. Every step is individually guarded so
+    // one failure can never strand the rest.
+    stopGuardUntil = Date.now() + 1200;
+    continuousMicMode = false;
+    try { clearMicRestart(); } catch (_) {}
+    try { clearTimeout(speechTimer); } catch (_) {}
+    speechText = ""; sessionFinalText = ""; suppressNextCommit = true;
+    try { if (fallbackRec && fallbackRec.state === "recording") fallbackRec.stop(); } catch (_) {}
+    try { stopBargeInMonitor(); } catch (_) {}
+    try { stopSpeaking(); } catch (_) {}
+    try { if (recognition) recognition.abort(); } catch (_) {}
+    isListening = false;
+    try { startAiLabel.textContent = "START AI"; startAiBtn.classList.remove("active"); } catch (_) {}
+    try { updateMicUi(); } catch (_) {}
+    try { pill.className = "pill WAKE"; pillText.textContent = "Standby"; } catch (_) {}
+    try { updateVisualStatus("WAKE", "Standby"); } catch (_) {}
+    try { showToast("STOP AI — সব বন্ধ।"); } catch (_) {}
+    try { JarvisSfx.playMicSleep(); } catch (_) {}
+    try { fetch("/api/stop", { method: "POST", headers: getHeaders(true) }).catch(() => {}); } catch (_) {}
+  }
+
   async function toggleContinuousVoice() {
-    // STOP path FIRST and fully synchronous: not a single `await` (audio unlock,
-    // network, SFX) may delay it — Sir pressed STOP, everything dies NOW.
-    // (Previously an awaited unlock / a throwing SFX could strand the button
-    // on "STOP AI" with the mic still listening.)
+    // STOP is checked FIRST — before the recognition/fallback branch — so a
+    // STOP click can never be diverted into starting a fallback recording.
+    if (continuousMicMode) { stopContinuousVoiceNow(); return; }
+    if (Date.now() < stopGuardUntil) return;
     if (!recognition) { await toggleFallbackRecord(); return; }
-    if (continuousMicMode) {
-      continuousMicMode = false;
-      clearMicRestart();
-      clearTimeout(speechTimer);
-      speechText = ""; sessionFinalText = ""; suppressNextCommit = true;
-      try { stopBargeInMonitor(); } catch (_) {}
-      try { stopSpeaking(); } catch (_) {}
-      try { recognition.abort(); } catch (_) {}
-      isListening = false;
-      updateMicUi();
-      pill.className = "pill WAKE"; pillText.textContent = "Standby";
-      updateVisualStatus("WAKE", "Standby");
-      showToast("STOP AI — সব বন্ধ।");
-      try { JarvisSfx.playMicSleep(); } catch (_) {}
-      if (isBusy) { fetch("/api/stop", { method: "POST", headers: getHeaders(true) }).catch(() => {}); }
-      return;
-    }
     // START path (the only one allowed to await the audio unlock).
     try { await unlockAudioEngine(); } catch (_) {}
     continuousMicMode = true; suppressNextCommit = false;
@@ -1811,6 +1822,13 @@
 
   if (mic) mic.addEventListener("click", toggleContinuousVoice);
   if (startAiBtn) startAiBtn.addEventListener("click", toggleContinuousVoice);
+  // Fast-stop: the moment Sir's finger lands on STOP (pointerdown, before click
+  // even completes) everything dies; the click that follows is swallowed by the
+  // stop guard in toggleContinuousVoice.
+  function fastStopOnPointerDown() { if (continuousMicMode) stopContinuousVoiceNow(); }
+  if (mic) mic.addEventListener("pointerdown", fastStopOnPointerDown);
+  if (startAiBtn) startAiBtn.addEventListener("pointerdown", fastStopOnPointerDown);
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && continuousMicMode) stopContinuousVoiceNow(); });
 
   if (langBtn) {
     langBtn.addEventListener("click", () => {
